@@ -279,6 +279,7 @@ type SeasonPerformanceView struct {
 	FeesPaidCents       int64   `json:"fees_paid_cents"`
 	StrategyID          *string `json:"strategy_id"`
 	StrategyVersion     *int    `json:"strategy_version"`
+	SettlementID        *string `json:"settlement_id"`
 }
 
 type LeaderboardRow struct {
@@ -1592,7 +1593,8 @@ func (s *Service) UserSeasons(ctx context.Context, userID int64) ([]SeasonPerfor
 	rows, err := s.Pool.Query(ctx, `
 		SELECT m.id::text, m.name, m.season_no, m.season_label, m.status,
 		       m.start_date::text, m.end_date::text, a.id::text, a.entry_trade_date::text,
-		       COALESCE(sb.strategy_id::text, ''), COALESCE(sb.strategy_version, 0)
+		       COALESCE(sb.strategy_id::text, ''), COALESCE(sb.strategy_version, 0),
+		       m.settlement_id::text
 		FROM market.accounts a
 		JOIN market.markets m ON m.id=a.market_id
 		LEFT JOIN LATERAL (
@@ -1612,12 +1614,14 @@ func (s *Service) UserSeasons(ctx context.Context, userID int64) ([]SeasonPerfor
 	var list []row
 	for rows.Next() {
 		var r row
+		var settlementID pgtype.Text
 		if err := rows.Scan(&r.view.MarketID, &r.view.Name, &r.view.SeasonNo, &r.view.SeasonLabel, &r.view.Status,
 			&r.view.StartDate, &r.view.EndDate, &r.account, &r.view.EntryTradeDate,
-			&r.strategy, &r.version); err != nil {
+			&r.strategy, &r.version, &settlementID); err != nil {
 			rows.Close()
 			return nil, err
 		}
+		r.view.SettlementID = nt(settlementID)
 		list = append(list, r)
 	}
 	rows.Close()
@@ -1676,13 +1680,40 @@ func (s *Service) Leaderboard(ctx context.Context, marketID, metric string) (Lea
 	if metric == "" {
 		metric = "normalized_return"
 	}
-	var exists bool
-	if err := s.Pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM market.markets WHERE id=$1)`,
-		uuidParam(marketID)).Scan(&exists); err != nil {
+	var mktStatus string
+	if err := s.Pool.QueryRow(ctx, `SELECT status FROM market.markets WHERE id=$1`,
+		uuidParam(marketID)).Scan(&mktStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return LeaderboardView{}, fmt.Errorf("%w: market %s", ErrNotFound, marketID)
+		}
 		return LeaderboardView{}, err
 	}
-	if !exists {
-		return LeaderboardView{}, fmt.Errorf("%w: market %s", ErrNotFound, marketID)
+	if mktStatus == "settled" || mktStatus == "archived" {
+		var rowsRaw []byte
+		var generated time.Time
+		err := s.Pool.QueryRow(ctx, `
+			SELECT rows, generated_at FROM market.leaderboard_snapshots
+			WHERE market_id=$1 AND scope='season_final'
+			ORDER BY generated_at DESC LIMIT 1`, uuidParam(marketID)).Scan(&rowsRaw, &generated)
+		if err == nil {
+			var snapRows []LeaderboardRow
+			if err := json.Unmarshal(rowsRaw, &snapRows); err != nil {
+				return LeaderboardView{}, err
+			}
+			ranked := rankLeaderboardRows(snapRows, metric)
+			view := LeaderboardView{MarketID: marketID, Metric: metric, GeneratedAt: formatTS(generated), Items: ranked}
+			for _, r := range ranked {
+				if r.SampleSufficient {
+					view.SufficientCount++
+				} else {
+					view.InsufficientCount++
+				}
+			}
+			return view, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return LeaderboardView{}, err
+		}
 	}
 	rows, err := s.Pool.Query(ctx, `
 		SELECT a.id::text, a.owner_type, a.display_name,
@@ -1743,42 +1774,9 @@ func (s *Service) Leaderboard(ctx context.Context, marketID, metric string) (Lea
 		}
 		view.Items = append(view.Items, row)
 	}
-	metricValue := func(r LeaderboardRow) float64 {
-		var s *string
-		switch metric {
-		case "absolute_return":
-			s = &r.AbsoluteReturn
-		case "risk_adjusted":
-			s = r.Sharpe
-		default:
-			s = r.NormalizedReturn
-		}
-		if s == nil {
-			return -1e18
-		}
-		f, err := strconv.ParseFloat(*s, 64)
-		if err != nil {
-			return -1e18
-		}
-		return f
-	}
-	sort.SliceStable(view.Items, func(i, j int) bool {
-		a, b := view.Items[i], view.Items[j]
-		if a.SampleSufficient != b.SampleSufficient {
-			return a.SampleSufficient
-		}
-		va, vb := metricValue(a), metricValue(b)
-		if va != vb {
-			return va > vb
-		}
-		return a.AccountID < b.AccountID
-	})
-	rank := 0
-	for i := range view.Items {
-		if view.Items[i].SampleSufficient {
-			rank++
-			r := rank
-			view.Items[i].Rank = &r
+	view.Items = rankLeaderboardRows(view.Items, metric)
+	for _, r := range view.Items {
+		if r.SampleSufficient {
 			view.SufficientCount++
 		} else {
 			view.InsufficientCount++

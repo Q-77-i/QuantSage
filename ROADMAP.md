@@ -1,6 +1,6 @@
 # QuantSage Roadmap
 
-> **当前状态（截至 2026-12-24）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 待启动**（SPEC v5.6；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
+> **当前状态（截至 2026-12-24）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离已完成；S2b–S2e 待做）**（SPEC v5.7；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
 >
 > 本文只回答「做到哪了、还剩什么」。功能定义与验收见 [PRD](docs/PRD.md)，技术契约与逐项读数见 [SPEC](docs/specs/)，里程碑交付见 [CHANGELOG](CHANGELOG.md)。
 
@@ -15,13 +15,15 @@
 | P4-Sn S7–S9 | ✅ 已交付 | worker 池、可观测性与缓存、数据层热点 |
 | P6-Sm S0 | ✅ 已完成 | 契约与金向量：SPEC v5.1、73 条金向量、测试 seam / I1–I14 映射、Go / 迁移 / compose / CI / 报告模板骨架 |
 | P6-Sm S1 | ✅ 已完成（2026-12-24） | 单市场正确性闭环（本地）：S1a 领域内核 ✅（73→77 条金向量 Go 对拍 + 账本不变量测试）；S1b 撮合内核 / 确定性引擎 ✅（连续订单簿 / 集合竞价 / 自成交 / 市价 IOC / 日志快照重放 / 12,000+ 随机命令对账 0 差异）；S1c 持久化与引擎恢复 ✅（完整 `market` schema 迁移、PG 准入 / 撤单、EngineHost journal/快照/lease fencing/恢复、幂等 Settler、Reconciler I1–I14、调整 / 投影重建 / 审计、基础 Surveillance；真 PG 并发 / SIGKILL 子进程恢复 / 对账 0 差异）；S1d API / 鉴权 / WS / 赛季骨架 ✅（`market/internal/httpapi` 登录鉴权 / REST / WS 快照 + seq + 增量 / 赛季创建开盘收盘 / 调整与投影重建审计 / 基础可观测；真 PG seam 测试）；S1e 最小前端交易终端 `/market` + 本地多进程角色（api / engine / settler / controller / reconciler）+ 故障演练（SIGKILL engine / settler / API 恢复、远程收盘对账 0 差异）+ Playwright 浏览器买卖 / 流水核对 ✅；S1 验收记录见私有 `P6-S1-验收.md` |
-| P6-Sm S2–S5 | ⏳ 待启动（S2 下一步） | AI / 策略 / 赛季结算 / 监控 → 单机 8C16G 独立 + 混合基准 → 两台 8C16G 双机 + 可选完整 DB HA → 长稳压测收口 |
+| P6-Sm S2a | ✅ 已完成（2026-12-24） | 多交易日推进 + 赛季闭环：迁移 `00003_market_s2a.sql`（复合键 / `phase_started_at` / `unlocked_qty` / `trades.sell_realized_pnl` / `NEW_DAY`）；引擎 `NEW_DAY`；`AdvanceTradingDay` + T+1 解锁 + `next-day`；日终 `turnover` / `win_rate` / `sharpe`；`settle` 赛季专项对账 + 不可变报告 + 排行榜快照 + 规范 JSON hash；`archive`；已结算榜单读快照 / `me/seasons` 增 `settlement_id`；Controller 可选 `rules.clock`；真 PG 全量测试（多日 / 赛季快进 / 结算幂等与失败 / 同 shard 多市场隔离 / 随机并发死锁修复）+ `-race` 通过；SPEC v5.7 |
+| P6-Sm S2b–S2e | ⏳ 待启动（S2b 下一步） | AI Runner + 动态人群 → Surveillance / 准入前约束 / 暂停 → 已回测日线策略 `pre_open` 决策 → AI 校准 + 前端 + S2 验收 |
+| P6-Sm S3–S5 | ⏳ 待启动 | 单机 8C16G 独立 + 混合基准 → 两台 8C16G 双机 + 可选完整 DB HA → 长稳压测收口 |
 
 **P4-Sn 定位**：经过压测与故障演练验证的**单机工程化方案**，不是生产级高可用 / SLA。
 
 **P6-Sm 定位**：单一全局市场 + 固定 8 周赛季的多人机共享模拟市场；真人与零 LLM 成本 AI 共享订单簿 / 撮合，复式账本 + 异步幂等清算 + 对账，AI 两维标签与统一规则。交付按 **S0–S5 分级验证**，报告如实记录环境；**不将双机应用部署写成完整 HA，不把本地多进程写成多机 HA，不预设参与人数 / 固定 AI 数量**。功能与验收见 [PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场)，技术契约见 [P6-Sm SPEC](docs/specs/P6-Sm.md)。
 
-**下一步**：启动 P6-Sm S2（AI Runner 六风格 × 五身份、行为监控扩展、策略绑定运行、赛季结算 / 排行榜 / 归档 / 跨赛季、前端完善）；遗留审计剩余项按计划收口。
+**下一步**：启动 P6-Sm S2b（AI Runner 六风格 × 五身份 / 做市 / 种子随机 / 公开数据隔离 + 动态人群配置）；随后 S2c 行为监控 / 约束 / 暂停、S2d 已回测日线策略 `pre_open` 决策、S2e AI 校准 + 前端 + S2 验收；遗留审计剩余项按计划收口。
 
 ## 2. 关键读数（单机演练，标注日期）
 
@@ -41,7 +43,8 @@
 ## 3. 剩余事项
 
 - **P6-Sm S0（已完成，2026-12-24）**：SPEC v5.1；金向量 73 条（`backend/tests/fixtures/p6_market_golden.json`，Python 参考测试 + Go 读取测试通过）；I1–I14 seam 映射；`market/` Go / 迁移 / compose / CI 草案 / 报告模板骨架；S0 验收记录在 `docs/private/Pn-n/P6-Sm/P6-S0.md`。
-- **P6-Sm S1（进行中）**：S1a 领域内核已完成（`market/internal/domain`，金向量 Go 对拍 + 账本 / 幂等 / T+1 / FIFO / 1000 步随机不变量测试）；S1b 撮合内核与确定性引擎已完成（`market/internal/engine`：价格时间优先订单簿、开盘 / 收盘集合竞价、`cancel_passive`、市价转 IOC、日志 / 快照 / `state_hash` / 重放，同进程账本集成；状态机金向量 73→77；12,000+ 随机命令 I1–I14 检查与最终对账 0 差异）；S1c 持久化与引擎恢复已完成（`market/migrations/00002_market_core.sql` 全表 + 内嵌迁移执行器；`market/internal/marketpg` PG 准入 / 撤单、EngineHost 命令队列 / journal / 快照 / lease fencing / 恢复、幂等 Settler、Reconciler I1–I14、调整请求 / 投影重建 / 审计、基础 Surveillance；真 PG 集成：同键并发、撤单成交竞争、重复清算、lease fence、SIGKILL 子进程恢复、破坏投影重建、320 并发随机订单全量对账 0 差异）；S1d API / 鉴权 / WS / 赛季骨架已完成（`market/internal/httpapi` 复用 `qs_session` JWT / `public.users.token_version` / `role` 的登录鉴权、§6.2 已登录端点与 S1d 管理端点、WebSocket 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、赛季创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与权益快照 / 调整请求 / 投影重建 / 审计、`LocalWorker` 单机引擎 + 清算驱动、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`；真 PG HTTP seam 测试通过）；S1e 最小前端交易终端与本地多进程故障恢复已完成（`/market` 交易终端 + `lib/market.ts` / `lib/market-api.ts` / `components/market/*` / 导航 / CSP 8090；`market/internal/roleproc` api / engine / settler / controller / reconciler 角色与远程收盘 / 崩溃恢复；`marketpg` 日终拆分与 `Migrate` advisory lock；真 PG 5 进程故障演练 SIGKILL engine / settler / API 恢复、远程收盘对账 0 差异与 `-race`；Playwright 浏览器加入 / 买入 / 撤单 / 卖出 / 费用 / 持仓 / 流水 / 账户核对）；按 [P6-Sm SPEC §9.1.1](docs/specs/P6-Sm.md#911-s1-切片进展2026-12-24) 推进；S4 需租两台 8C16G 云服务器，完整 DB HA 作为可选级别 C。
+- **P6-Sm S1（已完成，2026-12-24）**：S1a–S1e 全部交付（领域内核 / 撮合内核与确定性引擎 / 持久化与引擎恢复 / API·鉴权·WS·赛季骨架 / 最小前端交易终端 + 本地多进程故障恢复）；验收记录见私有 `P6-S1-验收.md`；摘要见上表与 [P6-Sm SPEC §9.1.1](docs/specs/P6-Sm.md#911-s1-切片进展2026-12-24)。
+- **P6-Sm S2（进行中）**：S2a 多交易日推进 + 赛季闭环已完成（`00003_market_s2a.sql`、`NEW_DAY`、`next-day` + T+1 解锁、日终 `turnover` / `win_rate` / `sharpe`、`settle` 报告 + 排行榜快照 + 规范 JSON hash、`archive`、已结算榜单读快照、Controller 可选 `rules.clock`；真 PG 全量测试 + `-race` 通过；详见 [P6-Sm SPEC §9.1.2](docs/specs/P6-Sm.md#912-s2-切片进展2026-12-24)）；S2b–S2e（AI Runner / 行为监控 / 策略运行器 / AI 校准与前端）待启动；S4 需租两台 8C16G 云服务器，完整 DB HA 作为可选级别 C。
 - **前置 P5 必要基础能力**：Go 基础服务、鉴权（复用 users/JWT/角色）、数据库迁移、基础可观测性、可靠事件处理（outbox / 重试 / 幂等；NATS 可单节点起步）；不要求 P5 全部完成。
 - **系统性遗留审计**：P2a/P2b 已交付；P2c 测试/运维/文档已实现并验证；剩余项见 `docs/private/audit_20261030/`。
 - **全量容器化**：阻塞在 `linux/arm64` 的 CPU-only torch 方案。
@@ -54,7 +57,7 @@
 - **不做（P1–P4 范围）**：Redis Streams 全量改造、多进程 worker 池扩容、K8s、Qdrant 集群、Vault、Kafka / Celery、独立微服务拆分、GraphRAG、A2A 协议。
 - **多机 HA 口径修订**：P1–P4 仍不做多机 HA；**P6-Sm 按分级验证**——本地单机故障恢复 / 多进程（S1）→ 两台 8C16G 云服务器双机部署与故障演练（S4）→ 完整数据库 HA / 仲裁作为可选级别 C（第三节点或托管 PostgreSQL HA）；不承诺生产级 SLA，不将双机应用部署写成完整 HA。
 - **P6-Sm 首版不做**：LLM 驱动 AI；盘中实时策略 SDK / 用户自定义回调 / 任意代码执行；多房间管理 / 跨房间迁移 / 房间级运营；匿名观察者行情；管理员直接改余额 / 持仓 / 历史成交；做空 / 两融 / 期权期货 / 公司行为 / GTC / 冰山单；K8s / Kafka / 商业级 SLA。
-- **后续愿景（不排期）**：多租户 / 分布式回测 / 策略市场 / 商业化（共享市场与赛季竞赛由 P6-Sm 承接，S1 已完成（S1a–S1e）；其余仍按触发条件评估）。触发条件（满足任一）：真实多用户流量 / 商业化诉求 / 团队扩张；角色拆分等顺延 **P4-S10 及以后**。
+- **后续愿景（不排期）**：多租户 / 分布式回测 / 策略市场 / 商业化（共享市场与赛季竞赛由 P6-Sm 承接，S1（S1a–S1e）与 S2a 已完成；其余仍按触发条件评估）。触发条件（满足任一）：真实多用户流量 / 商业化诉求 / 团队扩张；角色拆分等顺延 **P4-S10 及以后**。
 
 ## 5. 范围冻结（草案，暂缓生效）
 

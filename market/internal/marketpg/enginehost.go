@@ -65,7 +65,7 @@ func (h *EngineHost) AcquireLease(ctx context.Context) (int64, error) {
 	err := h.Pool.QueryRow(ctx, `
 		INSERT INTO market.shard_leases (shard_id, market_id, leader_id, epoch, expires_at, updated_at)
 		VALUES ($1, $2, $3, 1, now() + ($4 * interval '1 millisecond'), now())
-		ON CONFLICT (shard_id) DO UPDATE
+		ON CONFLICT (market_id, shard_id) DO UPDATE
 		SET leader_id = EXCLUDED.leader_id,
 		    epoch = market.shard_leases.epoch + 1,
 		    expires_at = EXCLUDED.expires_at,
@@ -97,8 +97,8 @@ func (h *EngineHost) RenewLease(ctx context.Context) error {
 	tag, err := h.Pool.Exec(ctx, `
 		UPDATE market.shard_leases
 		SET expires_at = now() + ($3 * interval '1 millisecond'), updated_at = now()
-		WHERE shard_id=$1 AND leader_id=$2 AND epoch=$4 AND expires_at > now()`,
-		h.cfg.ShardID, h.cfg.LeaderID, ttlMS, h.epoch)
+		WHERE market_id=$5 AND shard_id=$1 AND leader_id=$2 AND epoch=$4 AND expires_at > now()`,
+		h.cfg.ShardID, h.cfg.LeaderID, ttlMS, h.epoch, uuidParam(h.cfg.MarketID))
 	if err != nil {
 		return err
 	}
@@ -117,8 +117,8 @@ func (h *EngineHost) ReleaseLease(ctx context.Context) error {
 	_, err := h.Pool.Exec(ctx, `
 		UPDATE market.shard_leases
 		SET expires_at = now(), updated_at = now()
-		WHERE shard_id=$1 AND leader_id=$2 AND epoch=$3`,
-		h.cfg.ShardID, h.cfg.LeaderID, h.epoch)
+		WHERE market_id=$4 AND shard_id=$1 AND leader_id=$2 AND epoch=$3`,
+		h.cfg.ShardID, h.cfg.LeaderID, h.epoch, uuidParam(h.cfg.MarketID))
 	if err == nil {
 		h.hasLease = false
 	}
@@ -275,7 +275,7 @@ func (h *EngineHost) buildFreshConfig(ctx context.Context, hasJournal bool) (eng
 		}
 	}
 	rows, err := h.Pool.Query(ctx, `
-		SELECT ms.symbol, sd.prev_close, sd.limit_up, sd.limit_down
+		SELECT ms.symbol, sd.prev_close, sd.limit_up, sd.limit_down, ms.status
 		FROM market.market_symbols ms
 		JOIN market.symbol_days sd
 		  ON sd.market_id = ms.market_id AND sd.symbol = ms.symbol
@@ -289,9 +289,11 @@ func (h *EngineHost) buildFreshConfig(ctx context.Context, hasJournal bool) (eng
 	var symbols []engine.SymbolConfig
 	for rows.Next() {
 		var sc engine.SymbolConfig
-		if err := rows.Scan(&sc.Symbol, &sc.PrevCloseCents, &sc.LimitUpCents, &sc.LimitDownCents); err != nil {
+		var status string
+		if err := rows.Scan(&sc.Symbol, &sc.PrevCloseCents, &sc.LimitUpCents, &sc.LimitDownCents, &status); err != nil {
 			return engine.Config{}, err
 		}
+		sc.Halted = status == "halted"
 		symbols = append(symbols, sc)
 	}
 	if err := rows.Err(); err != nil {
@@ -314,7 +316,7 @@ func (h *EngineHost) saveSnapshotTx(ctx context.Context, tx pgx.Tx, seq int64) e
 	_, err = tx.Exec(ctx, `
 		INSERT INTO market.engine_snapshots (shard_id, seq, market_id, epoch, state, state_hash)
 		VALUES ($1, $2, $3, $4, $5, $6)
-		ON CONFLICT (shard_id, seq) DO NOTHING`,
+		ON CONFLICT (market_id, shard_id, seq) DO NOTHING`,
 		h.cfg.ShardID, seq, uuidParam(h.cfg.MarketID), h.epoch, state, hash)
 	return err
 }
@@ -347,9 +349,9 @@ func (h *EngineHost) ProcessNext(ctx context.Context) (engine.CommandResult, err
 	var guardedEpoch int64
 	if err := tx.QueryRow(ctx, `
 		UPDATE market.shard_leases SET updated_at=now()
-		WHERE shard_id=$1 AND leader_id=$2 AND epoch=$3 AND expires_at > now()
+		WHERE market_id=$4 AND shard_id=$1 AND leader_id=$2 AND epoch=$3 AND expires_at > now()
 		RETURNING epoch`,
-		h.cfg.ShardID, h.cfg.LeaderID, h.epoch).Scan(&guardedEpoch); err != nil {
+		h.cfg.ShardID, h.cfg.LeaderID, h.epoch, uuidParam(h.cfg.MarketID)).Scan(&guardedEpoch); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			h.hasLease = false
 			return engine.CommandResult{}, ErrLeaseLost

@@ -137,6 +137,17 @@ func (s *Service) ApplyAdjustment(ctx context.Context, req AdjustmentRequest) (A
 		return AdjustmentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	var marketStatus string
+	if err := tx.QueryRow(ctx, `SELECT status FROM market.markets WHERE id=$1 FOR SHARE`,
+		uuidParam(req.MarketID)).Scan(&marketStatus); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return AdjustmentOutcome{}, fmt.Errorf("%w: market %s", ErrNotFound, req.MarketID)
+		}
+		return AdjustmentOutcome{}, err
+	}
+	if marketStatus == "settled" || marketStatus == "archived" {
+		return AdjustmentOutcome{}, fmt.Errorf("%w: market status %s is read-only", ErrMarketState, marketStatus)
+	}
 	var requestedBy any
 	if req.ActorUserID != 0 {
 		requestedBy = req.ActorUserID
@@ -299,8 +310,8 @@ func (s *Service) ApplyAdjustment(ctx context.Context, req AdjustmentRequest) (A
 			lotID := DeterministicUUID("market:"+req.MarketID+":lot", "adjust:"+requestID)
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO market.position_lots (id, market_id, account_id, symbol, buy_date, sellable_date,
-					qty, remaining_qty, frozen_qty, cost_price, cost_fees, cost_basis_remaining, realized_pnl)
-				VALUES ($1, $2, $3, $4, $5, $5, $6, $6, 0, 0, 0, 0, 0)`,
+					qty, remaining_qty, frozen_qty, cost_price, cost_fees, cost_basis_remaining, realized_pnl, unlocked_qty)
+				VALUES ($1, $2, $3, $4, $5, $5, $6, $6, 0, 0, 0, 0, 0, $6)`,
 				uuidParam(lotID), uuidParam(req.MarketID), uuidParam(req.TargetAccountID), req.Symbol,
 				pgDateParam(tradeDateText), req.DeltaCents); err != nil {
 				return AdjustmentOutcome{}, err

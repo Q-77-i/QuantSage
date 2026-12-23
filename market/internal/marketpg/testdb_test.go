@@ -80,8 +80,8 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migration version: %v", err)
 	}
-	if version != 2 {
-		t.Fatalf("version = %d want 2", version)
+	if version != 3 {
+		t.Fatalf("version = %d want 3", version)
 	}
 	// Running again must be a no-op (no new migrations).
 	applied, err := Migrate(ctx, pool)

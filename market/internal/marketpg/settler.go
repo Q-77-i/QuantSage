@@ -384,16 +384,6 @@ func (s *Settler) settleTradeTx(ctx context.Context, tx pgx.Tx, task *settlement
 		uuidParam(sellFill.ID), sellFees.CommissionCents, sellFees.StampTaxCents, sellerCredit, uuidParam(txID)); err != nil {
 		return err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE market.trades
-		SET buy_commission=$2, buy_stamp_tax=$3, sell_commission=$4, sell_stamp_tax=$5,
-		    settlement_status='settled', settled_at=now()
-		WHERE id=$1`,
-		uuidParam(tr.ID), buyFees.CommissionCents, buyFees.StampTaxCents,
-		sellFees.CommissionCents, sellFees.StampTaxCents); err != nil {
-		return err
-	}
-
 	// Buyer position lot (T+1 locked until next trading day) + projection.
 	sellableDate, err := nextSellableDate(ctx, tx, tr.MarketID, tr.TradeDate)
 	if err != nil {
@@ -521,6 +511,15 @@ func (s *Settler) settleTradeTx(ctx context.Context, tx pgx.Tx, task *settlement
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("seller position update failed for %s/%s", tr.SellAccountID, tr.Symbol)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE market.trades
+		SET buy_commission=$2, buy_stamp_tax=$3, sell_commission=$4, sell_stamp_tax=$5,
+		    sell_realized_pnl=$6, settlement_status='settled', settled_at=now()
+		WHERE id=$1`,
+		uuidParam(tr.ID), buyFees.CommissionCents, buyFees.StampTaxCents,
+		sellFees.CommissionCents, sellFees.StampTaxCents, realizedTotal); err != nil {
+		return err
 	}
 	return nil
 }

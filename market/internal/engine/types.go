@@ -50,6 +50,7 @@ const (
 	CommandHaltSymbol   CommandType = "HALT_SYMBOL"
 	CommandResumeSymbol CommandType = "RESUME_SYMBOL"
 	CommandExpireDay    CommandType = "EXPIRE_DAY"
+	CommandNewDay       CommandType = "NEW_DAY"
 )
 
 // SubmitOrder is the intake-validated order payload of a SUBMIT_ORDER command.
@@ -67,11 +68,13 @@ type SubmitOrder struct {
 
 // Command is one deterministic engine input.
 type Command struct {
-	Type    CommandType `json:"type"`
-	Phase   Phase       `json:"phase,omitempty"`
-	Symbol  string      `json:"symbol,omitempty"`
-	OrderID string      `json:"order_id,omitempty"`
-	Order   SubmitOrder `json:"order"`
+	Type      CommandType    `json:"type"`
+	Phase     Phase          `json:"phase,omitempty"`
+	Symbol    string         `json:"symbol,omitempty"`
+	OrderID   string         `json:"order_id,omitempty"`
+	Order     SubmitOrder    `json:"order"`
+	TradeDate domain.Date    `json:"trade_date,omitempty"`
+	Symbols   []SymbolConfig `json:"symbols,omitempty"`
 }
 
 // EventCancelRejected is emitted when a cancel arrives after the order became
@@ -167,6 +170,7 @@ type SymbolConfig struct {
 	PrevCloseCents int64  `json:"prev_close_cents"`
 	LimitUpCents   int64  `json:"limit_up_cents"`
 	LimitDownCents int64  `json:"limit_down_cents"`
+	Halted         bool   `json:"halted,omitempty"`
 }
 
 // Config is the deterministic initial configuration of an engine instance.

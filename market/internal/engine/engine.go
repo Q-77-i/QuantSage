@@ -77,6 +77,7 @@ func NewEngine(cfg Config) (*Engine, error) {
 			PrevCloseCents: sc.PrevCloseCents,
 			LimitUpCents:   sc.LimitUpCents,
 			LimitDownCents: sc.LimitDownCents,
+			Halted:         sc.Halted,
 		}
 		if err := validateSymbolState(state); err != nil {
 			return nil, err
@@ -142,6 +143,7 @@ func (e *Engine) SymbolSpec(symbol string) (SymbolConfig, bool) {
 		PrevCloseCents: s.PrevCloseCents,
 		LimitUpCents:   s.LimitUpCents,
 		LimitDownCents: s.LimitDownCents,
+		Halted:         s.Halted,
 	}, true
 }
 
@@ -179,6 +181,11 @@ func clientKey(accountID, clientOrderID string) string {
 // entry. Invalid user commands are reported via result.Invalid; a returned
 // error indicates an internal invariant violation.
 func (e *Engine) ProcessCommand(cmd Command) (CommandResult, error) {
+	if cmd.Type == CommandNewDay {
+		if err := e.validateNewDay(cmd); err != nil {
+			return CommandResult{}, err
+		}
+	}
 	e.seq++
 	result := CommandResult{Seq: e.seq}
 	var err error
@@ -195,6 +202,8 @@ func (e *Engine) ProcessCommand(cmd Command) (CommandResult, error) {
 		err = e.handleResume(cmd.Symbol, &result)
 	case CommandExpireDay:
 		err = e.handleExpireDay(&result)
+	case CommandNewDay:
+		err = e.handleNewDay(cmd, &result)
 	default:
 		result.Invalid = &InvalidCommand{
 			Kind:   "UNKNOWN_COMMAND",
@@ -830,6 +839,68 @@ func (e *Engine) handleResume(symbol string, result *CommandResult) error {
 
 func (e *Engine) handleExpireDay(result *CommandResult) error {
 	return e.expireAllActive(result, "EXPIRE_DAY")
+}
+
+// validateNewDay checks a NEW_DAY command without mutating engine state.
+func (e *Engine) validateNewDay(cmd Command) error {
+	if e.phase != PhaseClosed {
+		return fmt.Errorf("NEW_DAY requires closed phase, got %s", e.phase)
+	}
+	if active := e.activeOrders(""); len(active) > 0 {
+		return fmt.Errorf("NEW_DAY requires no active orders, found %d", len(active))
+	}
+	if cmd.TradeDate == "" {
+		return fmt.Errorf("NEW_DAY trade_date is required")
+	}
+	if string(cmd.TradeDate) <= string(e.tradeDate) {
+		return fmt.Errorf("NEW_DAY trade_date %s must be after %s", cmd.TradeDate, e.tradeDate)
+	}
+	if len(cmd.Symbols) != len(e.symbolOrder) {
+		return fmt.Errorf("NEW_DAY symbol set mismatch: got %d want %d", len(cmd.Symbols), len(e.symbolOrder))
+	}
+	seen := make(map[string]bool, len(cmd.Symbols))
+	for _, sc := range cmd.Symbols {
+		if seen[sc.Symbol] {
+			return fmt.Errorf("NEW_DAY duplicate symbol %q", sc.Symbol)
+		}
+		seen[sc.Symbol] = true
+		if _, ok := e.symbols[sc.Symbol]; !ok {
+			return fmt.Errorf("NEW_DAY unknown symbol %q", sc.Symbol)
+		}
+		state := &symbolState{
+			Symbol: sc.Symbol, PrevCloseCents: sc.PrevCloseCents,
+			LimitUpCents: sc.LimitUpCents, LimitDownCents: sc.LimitDownCents, Halted: sc.Halted,
+		}
+		if err := validateSymbolState(state); err != nil {
+			return fmt.Errorf("NEW_DAY symbol %s: %w", sc.Symbol, err)
+		}
+	}
+	return nil
+}
+
+// handleNewDay starts a new trading day after the previous day closed. Previous
+// day orders are all terminal (their history lives in PG), so engine memory is
+// reset to the fresh day configuration and the command sequence continues.
+func (e *Engine) handleNewDay(cmd Command, _ *CommandResult) error {
+	e.tradeDate = cmd.TradeDate
+	e.phase = PhasePreOpen
+	symbols := make(map[string]*symbolState, len(cmd.Symbols))
+	for _, sc := range cmd.Symbols {
+		symbols[sc.Symbol] = &symbolState{
+			Symbol: sc.Symbol, PrevCloseCents: sc.PrevCloseCents,
+			LimitUpCents: sc.LimitUpCents, LimitDownCents: sc.LimitDownCents, Halted: sc.Halted,
+		}
+	}
+	books := make(map[string]*orderBook, len(e.symbolOrder))
+	for _, symbol := range e.symbolOrder {
+		books[symbol] = newOrderBook(symbol)
+	}
+	e.symbols = symbols
+	e.books = books
+	e.orders = make(map[string]*engineOrder)
+	e.orderIDs = nil
+	e.clientKeys = make(map[string]string)
+	return nil
 }
 
 // uncrossAuction runs the opening or closing call auction for every symbol in

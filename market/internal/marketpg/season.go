@@ -5,10 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/big"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -472,7 +474,7 @@ func (s *Service) OpenMarket(ctx context.Context, marketID, phase string, actorU
 	if _, err := tx.Exec(ctx, `
 		UPDATE market.markets
 		SET status=$2, phase=$3, phase_seq=phase_seq+1,
-		    opened_at=COALESCE(opened_at, now()), updated_at=now()
+		    opened_at=COALESCE(opened_at, now()), phase_started_at=now(), updated_at=now()
 		WHERE id=$1`, uuidParam(marketID), newStatus, phase); err != nil {
 		return MarketStateView{}, err
 	}
@@ -562,7 +564,8 @@ func (s *Service) SetMarketPhase(ctx context.Context, marketID, phase string, ac
 		newStatus = "trading"
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE market.markets SET phase=$2, status=$3, phase_seq=phase_seq+1, updated_at=now()
+		UPDATE market.markets SET phase=$2, status=$3, phase_seq=phase_seq+1,
+		    phase_started_at=now(), updated_at=now()
 		WHERE id=$1`, uuidParam(marketID), phase, newStatus); err != nil {
 		return MarketStateView{}, err
 	}
@@ -663,7 +666,8 @@ func (s *Service) togglePause(ctx context.Context, marketID string, actorUserID 
 		payload["previous_phase"] = current
 	}
 	if _, err := tx.Exec(ctx, `
-		UPDATE market.markets SET phase=$2, phase_seq=phase_seq+1, updated_at=now() WHERE id=$1`,
+		UPDATE market.markets SET phase=$2, phase_seq=phase_seq+1,
+		    phase_started_at=now(), updated_at=now() WHERE id=$1`,
 		uuidParam(marketID), target); err != nil {
 		return MarketStateView{}, err
 	}
@@ -766,7 +770,7 @@ func (s *Service) RequestCloseDay(ctx context.Context, marketID string, actorUse
 			UPDATE market.markets
 			SET phase='closed', phase_seq=phase_seq+1, status=$2,
 			    freezing_at=CASE WHEN $3 THEN COALESCE(freezing_at, now()) ELSE freezing_at END,
-			    updated_at=now()
+			    phase_started_at=now(), updated_at=now()
 			WHERE id=$1`, uuidParam(marketID), newStatus, isLast); err != nil {
 			return CloseDayResult{}, err
 		}
@@ -1004,7 +1008,7 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 	rows, err = tx.Query(ctx, `
 		SELECT f.account_id::text,
 		       COALESCE(SUM(f.commission + f.stamp_tax), 0)::bigint,
-		       COALESCE(SUM(f.cash_amount), 0)::bigint
+		       COALESCE(SUM(f.price * f.qty), 0)::bigint
 		FROM market.order_fills f
 		JOIN market.trades t ON t.id=f.trade_id
 		WHERE t.market_id=$1 AND t.trade_date <= $2
@@ -1020,6 +1024,30 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 			return CloseDayResult{}, err
 		}
 		fees[id] = f
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return CloseDayResult{}, err
+	}
+	type winRow struct{ sells, wins int64 }
+	winStats := make(map[string]winRow)
+	rows, err = tx.Query(ctx, `
+		SELECT sell_account_id::text, COUNT(*)::bigint,
+		       COUNT(*) FILTER (WHERE sell_realized_pnl > 0)::bigint
+		FROM market.trades
+		WHERE market_id=$1 AND trade_date <= $2 AND settlement_status='settled'
+		GROUP BY sell_account_id`, uuidParam(marketID), pgDateParam(tradeDate))
+	if err != nil {
+		return CloseDayResult{}, err
+	}
+	for rows.Next() {
+		var id string
+		var w winRow
+		if err := rows.Scan(&id, &w.sells, &w.wins); err != nil {
+			rows.Close()
+			return CloseDayResult{}, err
+		}
+		winStats[id] = w
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1043,6 +1071,27 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 			return CloseDayResult{}, err
 		}
 		prior[id] = p
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return CloseDayResult{}, err
+	}
+	equityHistory := make(map[string][]int64)
+	rows, err = tx.Query(ctx, `
+		SELECT account_id::text, equity FROM market.account_equity_daily
+		WHERE market_id=$1 AND trade_date < $2
+		ORDER BY account_id, trade_date`, uuidParam(marketID), pgDateParam(tradeDate))
+	if err != nil {
+		return CloseDayResult{}, err
+	}
+	for rows.Next() {
+		var id string
+		var eq int64
+		if err := rows.Scan(&id, &eq); err != nil {
+			rows.Close()
+			return CloseDayResult{}, err
+		}
+		equityHistory[id] = append(equityHistory[id], eq)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -1102,6 +1151,28 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 			return CloseDayResult{}, err
 		}
 		f := fees[a.id]
+		var winRate *string
+		w := winStats[a.id]
+		if w.sells > 0 {
+			s := strconv.FormatFloat(float64(w.wins)/float64(w.sells), 'f', 8, 64)
+			winRate = &s
+		}
+		equities := append(append([]int64(nil), equityHistory[a.id]...), equity)
+		sharpe := computeSharpe(equities)
+		winNum := pgtype.Numeric{}
+		if winRate != nil {
+			winNum, err = pgNumericFromString(*winRate)
+			if err != nil {
+				return CloseDayResult{}, err
+			}
+		}
+		sharpeNum := pgtype.Numeric{}
+		if sharpe != nil {
+			sharpeNum, err = pgNumericFromString(*sharpe)
+			if err != nil {
+				return CloseDayResult{}, err
+			}
+		}
 		var peakArg any
 		if peak > 0 || equity != 0 {
 			peakArg = peak
@@ -1114,11 +1185,12 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 			INSERT INTO market.account_equity_daily (
 				account_id, trade_date, market_id, cash_available, cash_frozen, market_value, equity,
 				net_deposits, entry_trade_date, active_days, absolute_return_pct, normalized_return_pct,
-				sample_sufficient, peak_equity, drawdown_pct, fees_paid, turnover)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
+				sample_sufficient, peak_equity, drawdown_pct, fees_paid, turnover, sharpe, win_rate)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)
 			ON CONFLICT (account_id, trade_date) DO NOTHING`,
 			uuidParam(a.id), pgDateParam(tradeDate), uuidParam(marketID), c[0], c[1], mktValue[a.id], equity,
-			a.initial, entryArg, activeDays, absNum, normNum, sample, peakArg, drawNum, f.fees, f.turnover)
+			a.initial, entryArg, activeDays, absNum, normNum, sample, peakArg, drawNum, f.fees, f.turnover,
+			sharpeNum, winNum)
 		if err != nil {
 			return CloseDayResult{}, err
 		}
@@ -1309,6 +1381,39 @@ func (s *Service) WaitForDayClose(ctx context.Context, marketID, tradeDate strin
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// computeSharpe returns the annualized Sharpe ratio (rf=0) of a daily equity
+// series, using sample standard deviation (ddof=1) and 252 trading days.
+// Series with fewer than 2 returns or zero variance return nil.
+func computeSharpe(equities []int64) *string {
+	returns := make([]float64, 0, len(equities))
+	for i := 1; i < len(equities); i++ {
+		if equities[i-1] <= 0 {
+			continue
+		}
+		returns = append(returns, float64(equities[i])/float64(equities[i-1])-1)
+	}
+	if len(returns) < 2 {
+		return nil
+	}
+	mean := 0.0
+	for _, r := range returns {
+		mean += r
+	}
+	mean /= float64(len(returns))
+	variance := 0.0
+	for _, r := range returns {
+		d := r - mean
+		variance += d * d
+	}
+	variance /= float64(len(returns) - 1)
+	if variance <= 0 {
+		return nil
+	}
+	v := mean / math.Sqrt(variance) * math.Sqrt(252)
+	s := strconv.FormatFloat(v, 'f', 8, 64)
+	return &s
 }
 
 func pgNumericFromString(s string) (pgtype.Numeric, error) {

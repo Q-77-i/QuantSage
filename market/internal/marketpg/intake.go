@@ -676,7 +676,7 @@ func (s *Service) SetPhase(ctx context.Context, marketID string, phase engine.Ph
 		UPDATE market.markets
 		SET phase=$2, status=$3, phase_seq=phase_seq+1,
 		    opened_at=COALESCE(opened_at, CASE WHEN $3='trading' THEN now() ELSE NULL END),
-		    updated_at=now()
+		    phase_started_at=now(), updated_at=now()
 		WHERE id=$1`, uuidParam(marketID), string(phase), newStatus); err != nil {
 		return err
 	}

@@ -160,6 +160,36 @@ func (s *Server) handleCloseMarket(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, final)
 }
 
+func (s *Server) handleNextTradingDay(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	res, err := s.svc.AdvanceTradingDay(r.Context(), r.PathValue("id"), u.ID, requestIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleSettleSeason(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	res, err := s.svc.SettleSeason(r.Context(), r.PathValue("id"), u.ID, requestIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleArchiveSeason(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	res, err := s.svc.ArchiveSeason(r.Context(), r.PathValue("id"), u.ID, requestIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 type haltBody struct {
 	Reason string `json:"reason"`
 }

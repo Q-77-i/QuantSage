@@ -195,6 +195,11 @@ func toAPIError(err error) *apiError {
 	if errors.As(err, &ae) {
 		return ae
 	}
+	var sf *marketpg.SettlementFailedError
+	if errors.As(err, &sf) {
+		return &apiError{Status: 409, Code: "SEASON_SETTLEMENT_FAILED", Message: "赛季结算对账未通过",
+			Detail: map[string]any{"run_id": sf.RunID, "breaks": sf.Breaks, "checks": sf.Checks}}
+	}
 	var nc *marketpg.NotCancelableError
 	if errors.As(err, &nc) {
 		status := strings.ToLower(string(nc.Status))

@@ -426,8 +426,8 @@ func (s *Service) IssueInitialShares(ctx context.Context, req IssueInitialShares
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO market.position_lots (id, market_id, account_id, symbol, buy_date, sellable_date,
-			qty, remaining_qty, frozen_qty, cost_price, cost_fees, cost_basis_remaining, realized_pnl)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 0, 0, 0, 0, 0)`,
+			qty, remaining_qty, frozen_qty, cost_price, cost_fees, cost_basis_remaining, realized_pnl, unlocked_qty)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $7, 0, 0, 0, 0, 0, $7)`,
 		uuidParam(lotID), uuidParam(req.MarketID), uuidParam(req.AccountID), req.Symbol,
 		pgtype.Date{Time: buyDate, Valid: true}, pgtype.Date{Time: sellableDate, Valid: true}, req.Qty); err != nil {
 		return "", err

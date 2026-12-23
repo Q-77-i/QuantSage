@@ -319,6 +319,21 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest []st
 				s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/close", s.handleCloseMarket)
 				return
 			}
+		case "next-day":
+			if post {
+				s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/next-day", s.handleNextTradingDay)
+				return
+			}
+		case "settle":
+			if post {
+				s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/settle", s.handleSettleSeason)
+				return
+			}
+		case "archive":
+			if post {
+				s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/archive", s.handleArchiveSeason)
+				return
+			}
 		case "reconcile":
 			if post {
 				s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/reconcile", s.handleReconcile)

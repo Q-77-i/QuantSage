@@ -124,6 +124,11 @@ func (r *Reconciler) Run(ctx context.Context, marketID, tradeDate, scope, trigge
 	if err := checkI14(ctx, tx, marketID, add); err != nil {
 		return ReconcileResult{}, err
 	}
+	if scope == "season_close" {
+		if err := checkSeasonExtras(ctx, tx, marketID, add); err != nil {
+			return ReconcileResult{}, err
+		}
+	}
 
 	result.Passed = len(result.Breaks) == 0
 	for _, b := range result.Breaks {
@@ -1166,6 +1171,68 @@ func checkI13(ctx context.Context, tx pgx.Tx, marketID, phase, scope string, add
 		add("I13", "error", "settlement_tasks", marketID, map[string]any{"unfinished": 0}, map[string]any{"unfinished": pendingTasks}, nil)
 	}
 	return nil
+}
+
+// checkSeasonExtras runs the season_close specific checks: every participant
+// account's genesis funding equals its initial capital, and every participant
+// has a final-day equity snapshot.
+func checkSeasonExtras(ctx context.Context, tx pgx.Tx, marketID string, add addBreakFunc) error {
+	rows, err := tx.Query(ctx, `
+		SELECT a.id::text, a.initial_capital,
+		       (SELECT COUNT(*) FROM market.ledger_tx lt
+		        WHERE lt.market_id=a.market_id AND lt.tx_type='genesis_funding' AND lt.ref_id=a.id::text),
+		       COALESCE((SELECT SUM(le.delta)
+		                 FROM market.ledger_entries le
+		                 JOIN market.ledger_tx lt ON lt.id=le.tx_id
+		                 JOIN market.ledger_accounts la ON la.id=le.ledger_account_id
+		                 WHERE lt.market_id=a.market_id AND lt.tx_type='genesis_funding'
+		                   AND lt.ref_id=a.id::text AND la.account_id=a.id
+		                   AND la.asset_type='CNY' AND le.bucket='available'), 0)::bigint
+		FROM market.accounts a
+		WHERE a.market_id=$1 AND a.owner_type IN ('user','ai') AND a.initial_capital > 0
+		ORDER BY a.id`, uuidParam(marketID))
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		var initial, txCount, funded int64
+		if err := rows.Scan(&id, &initial, &txCount, &funded); err != nil {
+			rows.Close()
+			return err
+		}
+		if txCount != 1 || funded != initial {
+			add("I12", "error", "account_funding", id,
+				map[string]any{"genesis_tx": 1, "funded_cents": initial},
+				map[string]any{"genesis_tx": txCount, "funded_cents": funded}, nil)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	rows, err = tx.Query(ctx, `
+		SELECT a.id::text FROM market.accounts a
+		WHERE a.market_id=$1 AND a.owner_type IN ('user','ai')
+		  AND NOT EXISTS (
+		      SELECT 1 FROM market.account_equity_daily d
+		      WHERE d.market_id=a.market_id AND d.account_id=a.id
+		        AND d.trade_date=(SELECT MAX(trade_date) FROM market.trading_days WHERE market_id=a.market_id))
+		ORDER BY a.id`, uuidParam(marketID))
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		add("I13", "error", "account_equity_daily", id,
+			map[string]any{"final_snapshot": true}, map[string]any{"final_snapshot": false}, nil)
+	}
+	rows.Close()
+	return rows.Err()
 }
 
 func checkI14(ctx context.Context, tx pgx.Tx, marketID string, add addBreakFunc) error {
