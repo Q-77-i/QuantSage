@@ -72,11 +72,18 @@ class BacktestMixin:
             "request->>'pit_mode' AS pit_mode, report->'metrics' AS metrics, "
             "report->'meta'->>'strategy_name' AS strategy_name, "
             # E7d：数据指纹——列表行也显示（旧记录为 NULL，前端按缺失显示）
-            "data_digest "
+            "data_digest, strategy_id, strategy_version "
             "FROM backtest_runs WHERE user_id = %s ORDER BY created_at DESC LIMIT %s",
             (user_id, limit),
         )
-        return [{**row, "id": str(row["id"])} for row in rows]
+        return [
+            {
+                **row,
+                "id": str(row["id"]),
+                "strategy_id": str(row["strategy_id"]) if row["strategy_id"] else None,
+            }
+            for row in rows
+        ]
 
     async def get_backtest_run(self, user_id: int, run_id: str) -> dict[str, Any] | None:
         """按 id 取回完整报告。带 `user_id` 过滤，越权与不存在同为 None（由调用方翻 404）。
@@ -85,8 +92,8 @@ class BacktestMixin:
         得出「已非当次运行的代码」。服务端不做这个判断——事实给出去，结论由读取方下。
         """
         row = await self._one(
-            "SELECT id, created_at, request, report, strategy_id, code_sha256, data_digest "
-            "FROM backtest_runs WHERE id = %s::uuid AND user_id = %s",
+            "SELECT id, created_at, request, report, strategy_id, code_sha256, data_digest, "
+            "strategy_version FROM backtest_runs WHERE id = %s::uuid AND user_id = %s",
             (run_id, user_id),
         )
         if row is None:

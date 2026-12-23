@@ -162,10 +162,32 @@ func (s *Server) handleLeaderboard(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, err)
 		return
 	}
+	ownerType := r.URL.Query().Get("owner_type")
+	if ownerType != "" && ownerType != "human" && ownerType != "ai" {
+		writeError(w, r, &apiError{Status: 422, Code: "VALIDATION_FAILED", Message: "owner_type 只能是 human 或 ai"})
+		return
+	}
 	view, err := s.svc.Leaderboard(r.Context(), r.PathValue("id"), r.URL.Query().Get("metric"))
 	if err != nil {
 		writeError(w, r, err)
 		return
+	}
+	if ownerType != "" {
+		filtered := make([]marketpg.LeaderboardRow, 0, len(view.Items))
+		for _, row := range view.Items {
+			if row.OwnerType == ownerType {
+				filtered = append(filtered, row)
+			}
+		}
+		view.Items = filtered
+		view.SufficientCount, view.InsufficientCount = 0, 0
+		for _, row := range filtered {
+			if row.SampleSufficient {
+				view.SufficientCount++
+			} else {
+				view.InsufficientCount++
+			}
+		}
 	}
 	total := len(view.Items)
 	if offset > total {

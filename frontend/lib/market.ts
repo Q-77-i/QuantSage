@@ -294,7 +294,7 @@ export function formatQty(qty: number | null | undefined): string {
 }
 
 /** 后端收益小数比率字符串 → 百分数文本（`"0.00006250"` → `"+0.01%"`）。 */
-export function formatRatio(value: string | null | undefined, digits = 2, signed = true): string {
+export function formatRatio(value: string | number | null | undefined, digits = 2, signed = true): string {
   if (value === null || value === undefined) return EMPTY;
   const n = Number(value);
   if (!Number.isFinite(n)) return EMPTY;
@@ -605,4 +605,368 @@ export function parseMarketStatus(data: unknown): MarketStatusData | null {
     trade_date: typeof rec.trade_date === "string" ? rec.trade_date : "",
     phase_seq: asNumber(rec.phase_seq) ?? 0,
   };
+}
+
+
+// ── S2e：排行榜 / 赛季报告 / 历史赛季 / 策略绑定 / 参与者 ─────────────────────
+
+export interface LeaderboardRow {
+  rank: number | null;
+  account_id: string;
+  owner_type: string;
+  display_name: string;
+  ai_identity?: string;
+  ai_style?: string;
+  absolute_return: string;
+  normalized_return: string | null;
+  drawdown: string | null;
+  sharpe: string | null;
+  win_rate: string | null;
+  turnover_cents: number;
+  fees_paid_cents: number;
+  active_days: number;
+  season_days: number;
+  sample_sufficient: boolean;
+  equity_cents: number;
+}
+
+export interface LeaderboardResponse {
+  market_id: string;
+  metric: string;
+  generated_at: string;
+  items: LeaderboardRow[];
+  next_cursor: string;
+  sufficient_count: number;
+  insufficient_count: number;
+}
+
+export interface ParticipantView {
+  account_id: string;
+  owner_type: string;
+  display_name: string;
+  ai_identity?: string;
+  ai_style?: string;
+  status: string;
+  entered_at: string;
+}
+
+export interface ParticipantListResponse {
+  items: ParticipantView[];
+  next_cursor: string;
+}
+
+export interface StrategyBindingView {
+  binding_id: string;
+  market_id: string;
+  account_id: string;
+  strategy_id: string;
+  strategy_version: number;
+  backtest_run_id: string;
+  mode: string;
+  decision_time: string;
+  params: Record<string, unknown>;
+  status: string;
+  created_at: string;
+  revoked_at: string | null;
+  replayed?: boolean;
+}
+
+export interface StrategyBindingListResponse {
+  items: StrategyBindingView[];
+}
+
+export interface MarketBarView {
+  time: string;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  amount: number;
+  trade_count: number;
+}
+
+export interface MarketBarsResponse {
+  market_id: string;
+  symbol: string;
+  interval: string;
+  items: MarketBarView[];
+}
+
+export interface SeasonPerformanceView {
+  market_id: string;
+  name: string;
+  season_no: number;
+  season_label: string;
+  status: string;
+  start_date: string;
+  end_date: string;
+  entry_trade_date: string;
+  initial_capital_cents: number;
+  equity_cents: number;
+  absolute_return: string;
+  normalized_return: string | null;
+  active_days: number;
+  season_days: number;
+  sample_sufficient: boolean;
+  drawdown: string | null;
+  sharpe: string | null;
+  win_rate: string | null;
+  turnover_cents: number;
+  fees_paid_cents: number;
+  strategy_id: string | null;
+  strategy_version: number | null;
+  settlement_id: string | null;
+}
+
+export interface SeasonAccountResult {
+  account_id: string;
+  owner_type: string;
+  display_name: string;
+  ai_identity?: string;
+  ai_style?: string;
+  initial_capital_cents: number;
+  equity_cents: number;
+  absolute_return: string;
+  normalized_return: string | null;
+  active_days: number;
+  season_days: number;
+  sample_sufficient: boolean;
+  drawdown: string | null;
+  sharpe: string | null;
+  win_rate: string | null;
+  turnover_cents: number;
+  fees_paid_cents: number;
+  trade_count: number;
+  buy_count: number;
+  sell_count: number;
+  strategy_id?: string | null;
+  strategy_version?: number | null;
+}
+
+export interface SeasonMarketSymbolSummary {
+  symbol: string;
+  first_prev_close: number;
+  last_close: number;
+  volume: number;
+  amount_cents: number;
+  trade_count: number;
+}
+
+export interface SeasonSettlementReport {
+  schema_version: number;
+  settlement_id: string;
+  market_id: string;
+  name: string;
+  season_no: number;
+  season_label: string;
+  start_date: string;
+  end_date: string;
+  trading_days: number;
+  settled_at: string;
+  ranking_metric: string;
+  accounts: SeasonAccountResult[];
+  leaderboards: Record<string, LeaderboardRow[]>;
+  market: {
+    trade_count: number;
+    volume: number;
+    amount_cents: number;
+    symbols: SeasonMarketSymbolSummary[];
+  };
+  surveillance: {
+    total_alerts: number;
+    alerts_by_type: Record<string, number>;
+  };
+  reconciliation: {
+    run_id?: string;
+    passed?: boolean;
+    trade_date?: string;
+    checks?: Record<string, number>;
+  };
+  disclaimer: string;
+}
+
+export interface SettlementReportEnvelope {
+  settlement_id: string;
+  market_id: string;
+  season_no: number;
+  start_date: string;
+  end_date: string;
+  settled_at: string;
+  report: SeasonSettlementReport;
+  report_hash: string;
+  leaderboard_snapshot_id: string | null;
+  reconciliation_run_id: string | null;
+  generated_by: string;
+}
+
+export const LEADERBOARD_METRICS: { key: LeaderboardMetric; label: string }[] = [
+  { key: "normalized_return", label: "归一化收益" },
+  { key: "absolute_return", label: "绝对收益" },
+  { key: "risk_adjusted", label: "风险调整（夏普）" },
+];
+
+export type LeaderboardMetric = "normalized_return" | "absolute_return" | "risk_adjusted";
+
+export const LEADERBOARD_GROUPS: { key: "" | "human" | "ai"; label: string }[] = [
+  { key: "", label: "全部" },
+  { key: "human", label: "真人" },
+  { key: "ai", label: "AI" },
+];
+
+const AI_IDENTITY_LABELS: Record<string, string> = {
+  retail: "散户",
+  institution: "机构",
+  fund: "基金",
+  capital_player: "资本玩家",
+  market_maker: "做市商",
+};
+
+const AI_STYLE_LABELS: Record<string, string> = {
+  conservative: "保守型",
+  steady: "稳健型",
+  aggressive: "激进型",
+  trend: "趋势型",
+  contrarian: "逆向型",
+  speculative: "投机型",
+};
+
+export function aiIdentityLabel(identity: string | null | undefined): string {
+  if (!identity) return "";
+  return AI_IDENTITY_LABELS[identity] ?? identity;
+}
+
+export function aiStyleLabel(style: string | null | undefined): string {
+  if (!style) return "";
+  return AI_STYLE_LABELS[style] ?? style;
+}
+
+/** 「AI 身份·风格」标签；缺字段时退回中性的「AI 模拟参与者」。 */
+export function aiLabel(identity?: string | null, style?: string | null): string {
+  const id = aiIdentityLabel(identity);
+  const st = aiStyleLabel(style);
+  if (id && st) return `AI ${id}·${st}`;
+  if (id) return `AI ${id}`;
+  return "AI 模拟参与者";
+}
+
+export function ownerTypeLabel(ownerType: string): string {
+  if (ownerType === "human" || ownerType === "user") return "真人";
+  if (ownerType === "ai") return "AI 模拟参与者";
+  return ownerType;
+}
+
+/** 公开参与者展示名：AI 统一带「模拟参与者」语义，真人显示昵称。 */
+export function participantDisplayName(item: {
+  owner_type: string;
+  display_name: string;
+  ai_identity?: string;
+  ai_style?: string;
+}): string {
+  if (item.owner_type === "ai") {
+    const label = aiLabel(item.ai_identity, item.ai_style);
+    return item.display_name ? `${item.display_name}（${label} · 模拟参与者）` : `${label} · 模拟参与者`;
+  }
+  return item.display_name || "真人参与者";
+}
+
+export function formatSharpe(value: string | number | null | undefined): string {
+  if (value === null || value === undefined || value === "") return EMPTY;
+  const n = Number(value);
+  return Number.isFinite(n) ? n.toFixed(2) : EMPTY;
+}
+
+export function splitLeaderboardRows(items: LeaderboardRow[]): {
+  ranked: LeaderboardRow[];
+  insufficient: LeaderboardRow[];
+} {
+  const ranked: LeaderboardRow[] = [];
+  const insufficient: LeaderboardRow[] = [];
+  for (const row of items) {
+    (row.sample_sufficient ? ranked : insufficient).push(row);
+  }
+  return { ranked, insufficient };
+}
+
+export function summarizeSeasons(items: SeasonPerformanceView[]): {
+  count: number;
+  settledCount: number;
+  avgAbsolute: number | null;
+  avgNormalized: number | null;
+} {
+  let settledCount = 0;
+  const abs: number[] = [];
+  const norm: number[] = [];
+  for (const item of items) {
+    if (item.status === "settled" || item.status === "archived") settledCount++;
+    const a = Number(item.absolute_return);
+    if (Number.isFinite(a)) abs.push(a);
+    if (item.sample_sufficient && item.normalized_return !== null) {
+      const n = Number(item.normalized_return);
+      if (Number.isFinite(n)) norm.push(n);
+    }
+  }
+  const mean = (values: number[]): number | null =>
+    values.length ? values.reduce((sum, v) => sum + v, 0) / values.length : null;
+  return {
+    count: items.length,
+    settledCount,
+    avgAbsolute: mean(abs),
+    avgNormalized: mean(norm),
+  };
+}
+
+export function strategyShortId(id: string | null | undefined): string {
+  if (!id) return EMPTY;
+  return id.length > 8 ? `${id.slice(0, 8)}…` : id;
+}
+
+export function bindingStatusLabel(status: string): string {
+  if (status === "active") return "生效中";
+  if (status === "revoked") return "已解绑";
+  return status;
+}
+
+const PARTICIPANT_STATUS_LABELS: Record<string, string> = {
+  active: "正常",
+  paused: "已暂停",
+  retired: "已退休",
+  frozen: "已冻结",
+  closed: "已关闭",
+};
+
+export function participantStatusLabel(status: string): string {
+  return PARTICIPANT_STATUS_LABELS[status] ?? status;
+}
+
+export function runMatchesStrategy(
+  run: { strategy_id?: string | null; strategy_version?: number | null },
+  strategyId: string,
+  version: number,
+): boolean {
+  return Boolean(strategyId) && run.strategy_id === strategyId && run.strategy_version === version;
+}
+
+export function parseBindingParamsInput(text: string): { ok: true; params: Record<string, unknown> } | { ok: false; error: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return { ok: true, params: {} };
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return { ok: false, error: "绑定参数必须是 JSON 对象（例如 {}）" };
+    }
+    return { ok: true, params: parsed as Record<string, unknown> };
+  } catch {
+    return { ok: false, error: "绑定参数不是合法 JSON" };
+  }
+}
+
+export function barsFromMarketBars(items: MarketBarView[]): { time: string; open: number; high: number; low: number; close: number }[] {
+  return items.map((bar) => ({
+    time: bar.time,
+    open: bar.open / 100,
+    high: bar.high / 100,
+    low: bar.low / 100,
+    close: bar.close / 100,
+  }));
 }

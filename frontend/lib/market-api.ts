@@ -12,13 +12,21 @@ import type {
   AccountSummary,
   EquityPoint,
   FillView,
+  LeaderboardMetric,
+  LeaderboardResponse,
   LedgerTxView,
+  MarketBarsResponse,
   MarketDetail,
   MarketSummary,
   OrderDetail,
   OrderPublic,
   OrderbookView,
+  ParticipantListResponse,
   PositionView,
+  SeasonPerformanceView,
+  SettlementReportEnvelope,
+  StrategyBindingListResponse,
+  StrategyBindingView,
   SymbolInfo,
   TradeTapeItem,
 } from "./market";
@@ -220,5 +228,55 @@ export const marketApi = {
   equity: (id: string, params: { from?: string; to?: string; limit?: number } = {}) =>
     marketRequest<{ items: EquityPoint[] }>(
       `/api/v1/market/${encodeURIComponent(id)}/me/equity${queryString(params)}`,
+    ),
+  leaderboard: (
+    id: string,
+    params: { metric?: LeaderboardMetric; owner_type?: "" | "human" | "ai"; cursor?: string; limit?: number } = {},
+  ) =>
+    marketRequest<LeaderboardResponse>(
+      `/api/v1/market/${encodeURIComponent(id)}/leaderboard${queryString(params)}`,
+    ),
+  settlementReport: (id: string) =>
+    marketRequest<SettlementReportEnvelope>(
+      `/api/v1/market/${encodeURIComponent(id)}/settlement-report`,
+    ),
+  participants: (id: string, params: { cursor?: string; limit?: number } = {}) =>
+    marketRequest<ParticipantListResponse>(
+      `/api/v1/market/${encodeURIComponent(id)}/participants${queryString(params)}`,
+    ),
+  bars: (
+    id: string,
+    symbol: string,
+    interval: "1d" | "1m" = "1d",
+    params: { from?: string; to?: string } = {},
+  ) =>
+    marketRequest<MarketBarsResponse>(
+      `/api/v1/market/${encodeURIComponent(id)}/symbols/${encodeURIComponent(symbol)}/bars${queryString({ interval, ...params })}`,
+    ),
+  seasons: () =>
+    marketRequest<{ items: SeasonPerformanceView[] }>("/api/v1/market/me/seasons"),
+  bindings: (id: string) =>
+    marketRequest<StrategyBindingListResponse>(
+      `/api/v1/market/${encodeURIComponent(id)}/me/strategy-bindings`,
+    ),
+  bindStrategy: (
+    id: string,
+    body: {
+      strategy_id: string;
+      strategy_version: number;
+      backtest_run_id: string;
+      decision_time?: string;
+      params?: Record<string, unknown>;
+    },
+    key: string,
+  ) =>
+    marketRequest<StrategyBindingView>(
+      `/api/v1/market/${encodeURIComponent(id)}/me/strategy-bindings`,
+      jsonInit("POST", { decision_time: "pre_open", params: {}, ...body }, key),
+    ),
+  revokeBinding: (id: string, bindingId: string) =>
+    marketRequest<StrategyBindingView>(
+      `/api/v1/market/${encodeURIComponent(id)}/me/strategy-bindings/${encodeURIComponent(bindingId)}`,
+      { method: "DELETE" },
     ),
 };

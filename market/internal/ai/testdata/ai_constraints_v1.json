@@ -1,0 +1,353 @@
+{
+  "version": "ai_constraints_v1",
+  "configs": {
+    "capital_player/aggressive": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "capital_player/conservative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "capital_player/contrarian": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "capital_player/speculative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "capital_player/steady": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "capital_player/trend": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 200000000,
+      "max_order_value_cents": 20000000,
+      "max_order_qty": 10000,
+      "max_position_ratio_bps": 600,
+      "max_participation_bps": 1000,
+      "max_cancel_rate_bps": 6000,
+      "decision_interval_ms": 1000
+    },
+    "fund/aggressive": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "fund/conservative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "fund/contrarian": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "fund/speculative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "fund/steady": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "fund/trend": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 7000,
+      "max_position_ratio_bps": 400,
+      "max_participation_bps": 600,
+      "max_cancel_rate_bps": 3500,
+      "decision_interval_ms": 2000
+    },
+    "institution/aggressive": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "institution/conservative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "institution/contrarian": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "institution/speculative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "institution/steady": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "institution/trend": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 150000000,
+      "max_order_value_cents": 8000000,
+      "max_order_qty": 3000,
+      "max_position_ratio_bps": 300,
+      "max_participation_bps": 800,
+      "max_cancel_rate_bps": 4500,
+      "decision_interval_ms": 1500
+    },
+    "market_maker/aggressive": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 35,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "market_maker/conservative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 65,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "market_maker/contrarian": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 50,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "market_maker/speculative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 30,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "market_maker/steady": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 50,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "market_maker/trend": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 300000000,
+      "max_order_value_cents": 15000000,
+      "max_order_qty": 8000,
+      "max_position_ratio_bps": 800,
+      "max_participation_bps": 3000,
+      "max_cancel_rate_bps": 7000,
+      "decision_interval_ms": 500,
+      "maker": {
+        "spread_bps": 45,
+        "max_spread_bps": 180,
+        "quote_qty": 1200,
+        "inventory_target_ratio_bps": 100,
+        "inventory_max_ratio_bps": 500,
+        "inventory_skew_bps": 50
+      }
+    },
+    "retail/aggressive": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    },
+    "retail/conservative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    },
+    "retail/contrarian": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    },
+    "retail/speculative": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    },
+    "retail/steady": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    },
+    "retail/trend": {
+      "version": "ai_constraints_v1",
+      "initial_capital_cents": 5000000,
+      "max_order_value_cents": 500000,
+      "max_order_qty": 500,
+      "max_position_ratio_bps": 100,
+      "max_participation_bps": 200,
+      "max_cancel_rate_bps": 4000,
+      "decision_interval_ms": 2000
+    }
+  }
+}

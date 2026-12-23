@@ -8,9 +8,10 @@ import (
 
 // BaselineVersion is the provisional parameter profile version. S2e replaces
 // these numbers with the calibrated ai_constraints_v1 profile.
-const BaselineVersion = "s2b-baseline"
+const ConstraintsVersion = "ai_constraints_v1"
 
-// DefaultConfig returns the provisional baseline config for an identity/style.
+// DefaultConfig returns the frozen ai_constraints_v1 profile calibrated in S2e
+// (see docs/private/Pn-n/P6-Sm/P6-S2-AI校准.md and market/scripts/calibrate_ai.sh).
 // AI population counts are never preset: only per-AI parameters live here.
 func DefaultConfig(identity, style string) (Config, error) {
 	if !ValidIdentity(identity) {
@@ -19,55 +20,55 @@ func DefaultConfig(identity, style string) (Config, error) {
 	if !ValidStyle(style) {
 		return Config{}, fmt.Errorf("unknown AI style %q", style)
 	}
-	cfg := Config{Version: BaselineVersion}
+	cfg := Config{Version: ConstraintsVersion}
 	switch Identity(identity) {
 	case IdentityRetail:
-		cfg.InitialCapitalCents = 10_000_000
-		cfg.MaxOrderValueCents = 1_000_000
-		cfg.MaxOrderQty = 1000
-		cfg.MaxPositionRatioBps = 50
+		cfg.InitialCapitalCents = 5_000_000
+		cfg.MaxOrderValueCents = 500_000
+		cfg.MaxOrderQty = 500
+		cfg.MaxPositionRatioBps = 100
 		cfg.MaxParticipationBps = 200
-		cfg.MaxCancelRateBps = 6000
-		cfg.DecisionIntervalMS = 1000
-	case IdentityInstitution:
-		cfg.InitialCapitalCents = 200_000_000
-		cfg.MaxOrderValueCents = 10_000_000
-		cfg.MaxOrderQty = 5000
-		cfg.MaxPositionRatioBps = 300
-		cfg.MaxParticipationBps = 1000
-		cfg.MaxCancelRateBps = 5000
-		cfg.DecisionIntervalMS = 1000
-	case IdentityFund:
-		cfg.InitialCapitalCents = 1_000_000_000
-		cfg.MaxOrderValueCents = 20_000_000
-		cfg.MaxOrderQty = 10000
-		cfg.MaxPositionRatioBps = 500
-		cfg.MaxParticipationBps = 700
 		cfg.MaxCancelRateBps = 4000
 		cfg.DecisionIntervalMS = 2000
-	case IdentityCapitalPlayer:
+	case IdentityInstitution:
+		cfg.InitialCapitalCents = 150_000_000
+		cfg.MaxOrderValueCents = 8_000_000
+		cfg.MaxOrderQty = 3000
+		cfg.MaxPositionRatioBps = 300
+		cfg.MaxParticipationBps = 800
+		cfg.MaxCancelRateBps = 4500
+		cfg.DecisionIntervalMS = 1500
+	case IdentityFund:
 		cfg.InitialCapitalCents = 300_000_000
-		cfg.MaxOrderValueCents = 30_000_000
-		cfg.MaxOrderQty = 20000
-		cfg.MaxPositionRatioBps = 1000
-		cfg.MaxParticipationBps = 1500
-		cfg.MaxCancelRateBps = 7000
-		cfg.DecisionIntervalMS = 500
-	case IdentityMarketMaker:
-		cfg.InitialCapitalCents = 500_000_000
+		cfg.MaxOrderValueCents = 15_000_000
+		cfg.MaxOrderQty = 7000
+		cfg.MaxPositionRatioBps = 400
+		cfg.MaxParticipationBps = 600
+		cfg.MaxCancelRateBps = 3500
+		cfg.DecisionIntervalMS = 2000
+	case IdentityCapitalPlayer:
+		cfg.InitialCapitalCents = 200_000_000
 		cfg.MaxOrderValueCents = 20_000_000
 		cfg.MaxOrderQty = 10000
-		cfg.MaxPositionRatioBps = 1000
-		cfg.MaxParticipationBps = 1500
-		cfg.MaxCancelRateBps = 8000
+		cfg.MaxPositionRatioBps = 600
+		cfg.MaxParticipationBps = 1000
+		cfg.MaxCancelRateBps = 6000
+		cfg.DecisionIntervalMS = 1000
+	case IdentityMarketMaker:
+		cfg.InitialCapitalCents = 300_000_000
+		cfg.MaxOrderValueCents = 15_000_000
+		cfg.MaxOrderQty = 8000
+		cfg.MaxPositionRatioBps = 800
+		cfg.MaxParticipationBps = 3000
+		cfg.MaxCancelRateBps = 7000
 		cfg.DecisionIntervalMS = 500
 		styleSpreadBps := map[Style]int{
-			StyleConservative: 75, StyleSteady: 60, StyleAggressive: 40,
-			StyleTrend: 50, StyleContrarian: 60, StyleSpeculative: 35,
+			StyleConservative: 65, StyleSteady: 50, StyleAggressive: 35,
+			StyleTrend: 45, StyleContrarian: 50, StyleSpeculative: 30,
 		}
 		cfg.Maker = &MakerConfig{
-			SpreadBps: styleSpreadBps[Style(style)], MaxSpreadBps: 200,
-			QuoteQty: 1000, InventoryTargetRatioBps: 100,
+			SpreadBps: styleSpreadBps[Style(style)], MaxSpreadBps: 180,
+			QuoteQty: 1200, InventoryTargetRatioBps: 100,
 			InventoryMaxRatioBps: 500, InventorySkewBps: 50,
 		}
 	}

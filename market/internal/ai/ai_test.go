@@ -3,6 +3,7 @@ package ai
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"go/parser"
 	"go/token"
 	"math"
@@ -94,6 +95,48 @@ func TestSeedKnownVector(t *testing.T) {
 	}
 }
 
+func TestFrozenConstraintsV1Sample(t *testing.T) {
+	configs := map[string]Config{}
+	for _, id := range allIdentities {
+		for _, st := range allStyles {
+			cfg, err := DefaultConfig(string(id), string(st))
+			if err != nil {
+				t.Fatalf("DefaultConfig(%s,%s): %v", id, st, err)
+			}
+			if cfg.Version != ConstraintsVersion || ConstraintsVersion != "ai_constraints_v1" {
+				t.Fatalf("profile version = %q want ai_constraints_v1", cfg.Version)
+			}
+			configs[string(id)+"/"+string(st)] = cfg
+		}
+	}
+	payload := struct {
+		Version string            `json:"version"`
+		Configs map[string]Config `json:"configs"`
+	}{Version: ConstraintsVersion, Configs: configs}
+	raw, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = append(raw, '\n')
+	path := "testdata/ai_constraints_v1.json"
+	if os.Getenv("UPDATE_AI_SAMPLE") == "1" {
+		if err := os.MkdirAll("testdata", 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	got, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("read frozen sample %s: %v (run UPDATE_AI_SAMPLE=1 go test ./internal/ai -run TestFrozenConstraintsV1Sample)", path, err)
+	}
+	if string(got) != string(raw) {
+		t.Fatalf("DefaultConfig drifted from frozen %s sample; update requires SPEC + calibration rerun", path)
+	}
+}
+
 func TestValidateConfigAndDefaults(t *testing.T) {
 	for _, id := range allIdentities {
 		for _, st := range allStyles {
@@ -165,6 +208,7 @@ func TestContrarianAndSteadySignals(t *testing.T) {
 	cfg2, _ := DefaultConfig("retail", "steady")
 	forceTrade(&cfg2)
 	cfg2.MaxOrderValueCents = 5_000_000
+	cfg2.MaxOrderQty = 1000
 	sym2 := baseSymbol()
 	rising := make([]float64, 0, 26)
 	for i := 0; i < 26; i++ {

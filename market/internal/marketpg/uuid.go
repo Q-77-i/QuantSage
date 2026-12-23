@@ -7,8 +7,15 @@ import (
 	"fmt"
 )
 
+// newRandomUUID is the random source behind NewUUID. Tests (notably the S2e
+// calibration matrix) may swap it for a deterministic sequence to make a
+// simulation reproducible; production always uses crypto/rand.
+var newRandomUUID = randomUUID
+
 // NewUUID returns a random RFC 4122 version-4 UUID string.
-func NewUUID() string {
+func NewUUID() string { return newRandomUUID() }
+
+func randomUUID() string {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
 		panic("crypto/rand failed: " + err.Error())

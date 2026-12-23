@@ -166,6 +166,19 @@ type bindStrategyBody struct {
 	Params          map[string]any `json:"params"`
 }
 
+func (s *Server) handleListStrategyBindings(w http.ResponseWriter, r *http.Request) {
+	accountID, ok := s.accountForUser(w, r)
+	if !ok {
+		return
+	}
+	items, err := s.svc.ListStrategyBindings(r.Context(), r.PathValue("id"), accountID)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"items": items})
+}
+
 func (s *Server) handleBindStrategy(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
 	if _, ok := requireIdempotencyKey(w, r); !ok {

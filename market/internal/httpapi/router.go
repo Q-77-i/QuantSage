@@ -228,6 +228,10 @@ func (s *Server) dispatchMarket(w http.ResponseWriter, r *http.Request, rest []s
 				return
 			}
 		case "strategy-bindings":
+			if get {
+				s.serve(w, r2, false, "GET /api/v1/market/{id}/me/strategy-bindings", s.handleListStrategyBindings)
+				return
+			}
 			if post {
 				s.serve(w, r2, false, "POST /api/v1/market/{id}/me/strategy-bindings", s.handleBindStrategy)
 				return

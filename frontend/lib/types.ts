@@ -389,6 +389,9 @@ export interface BacktestRunSummary {
   strategy_name: string | null;
   /** 数据指纹（E7d）；旧记录为 null */
   data_digest: string | null;
+  /** 用户策略回测对应的策略 / 版本（S2e 绑定用；内置策略为 null） */
+  strategy_id?: string | null;
+  strategy_version?: number | null;
 }
 
 export interface BacktestRunDetail {
@@ -402,6 +405,8 @@ export interface BacktestRunDetail {
   code_sha256: string | null;
   /** 当次运行的数据指纹（E7d）；旧记录为 null */
   data_digest: string | null;
+  /** 当次运行冻结的用户策略版本（S2e 绑定用；旧记录 / 内置策略为 null） */
+  strategy_version?: number | null;
 }
 
 // ── 自选股（M1c）───────────────────────────────────────────────────────────

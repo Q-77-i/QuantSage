@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"reflect"
 	"strconv"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 
 	"quantsage/market/internal/domain"
 )
@@ -347,4 +349,43 @@ func (s *Service) RevokeStrategyBinding(ctx context.Context, marketID string, us
 		return StrategyBindingView{}, err
 	}
 	return s.GetStrategyBinding(ctx, bindingID)
+}
+
+// ListStrategyBindings lists all strategy bindings for an account in a market
+// (active first, then newest first). The S2e binding UI uses it to show the
+// current binding and its history; revoked rows are retained for auditability.
+func (s *Service) ListStrategyBindings(ctx context.Context, marketID, accountID string) ([]StrategyBindingView, error) {
+	if _, err := UUIDString(marketID); err != nil {
+		return nil, fmt.Errorf("%w: invalid market_id", ErrInvalidRequest)
+	}
+	if _, err := UUIDString(accountID); err != nil {
+		return nil, fmt.Errorf("%w: invalid account_id", ErrInvalidRequest)
+	}
+	rows, err := s.Pool.Query(ctx, `
+		SELECT id::text, market_id::text, account_id::text, strategy_id::text, strategy_version,
+		       backtest_run_id::text, mode, decision_time, params, status, created_at, revoked_at
+		FROM market.strategy_bindings
+		WHERE market_id=$1 AND account_id=$2
+		ORDER BY (status='active') DESC, created_at DESC, id
+		LIMIT 100`, uuidParam(marketID), uuidParam(accountID))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []StrategyBindingView{}
+	for rows.Next() {
+		var v StrategyBindingView
+		var params []byte
+		var created time.Time
+		var revoked pgtype.Timestamptz
+		if err := rows.Scan(&v.BindingID, &v.MarketID, &v.AccountID, &v.StrategyID, &v.StrategyVersion,
+			&v.BacktestRunID, &v.Mode, &v.DecisionTime, &params, &v.Status, &created, &revoked); err != nil {
+			return nil, err
+		}
+		v.Params = append(json.RawMessage(nil), params...)
+		v.CreatedAt = formatTS(created)
+		v.RevokedAt = nts(revoked)
+		out = append(out, v)
+	}
+	return out, rows.Err()
 }

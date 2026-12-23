@@ -1855,7 +1855,7 @@ func (s *Service) SettlementReport(ctx context.Context, marketID string) (Settle
 		}
 		return SettlementReportView{}, err
 	}
-	if status != "settled" {
+	if status != "settled" && status != "archived" {
 		return SettlementReportView{}, ErrSeasonNotSettled
 	}
 	var v SettlementReportView

@@ -1,4 +1,4 @@
-# market schema migrations（S1c / S2a / S2b / S2c / S2d）
+# market schema migrations（S1c / S2a / S2b / S2c / S2d；S2e 无新迁移）
 
 - 独立 PostgreSQL schema：`market`（与现有 `public` 并存，只通过外键引用 `public.users(id)`）。
 - 格式：goose 兼容版本化 SQL（`-- +goose Up` / `-- +goose Down`）；`embed.go` 将 `*.sql` 嵌入 Go 二进制，`internal/marketpg/migrate.go` 按版本在单事务内执行并记录 `market.schema_migrations`（重复执行幂等；不依赖外部 CLI，也兼容 goose CLI）。

@@ -1,8 +1,8 @@
 # QuantSage SPEC · P6-Sm（多人机共享模拟金融市场）
 
-> 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.32）→ 本文（技术规格）→ 代码
+> 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.33）→ 本文（技术规格）→ 代码
 >
-> 版本 **v5.10** ｜ 2026-12-24 ｜ 状态：**S0–S1 已完成**（S1a–S1e 全部完成）；**S2 进行中（S2a 多交易日推进 + 赛季闭环 + 绩效 + 多赛季隔离；S2b AI Runner + 动态人群配置；S2c Surveillance 扩展 + 准入前约束 + 暂停恢复；S2d 已回测日线策略 `pre_open` 决策运行器已落地 / 冻结契约；S2e 待启动）**。
+> 版本 **v5.11** ｜ 2026-12-24 ｜ 状态：**S0–S1 已完成**（S1a–S1e 全部完成）；**S2 已完成（S2a 多交易日推进 + 赛季闭环 + 绩效 + 多赛季隔离；S2b AI Runner + 动态人群配置；S2c Surveillance 扩展 + 准入前约束 + 暂停恢复；S2d 已回测日线策略 `pre_open` 决策运行器；S2e AI 校准 + 前端完善 + S2 验收）**；S3 待启动。
 >
 > 本文覆盖 PRD §2.5 的 P6-Sm S0–S5。**前置**：不要求 P5 全部完成，但 S0/S1 启动前须具备 P5 必要基础能力：Go 基础服务、鉴权（复用 `public.users` / JWT / 角色）、`market` schema 版本化迁移、基础可观测性（Prometheus 指标 / JSON 日志 / request_id / 健康检查）、可靠事件处理（outbox / 重试 / 幂等；NATS JetStream 可先单节点）。P6 不重复造两套网关 / 总线。
 >
@@ -602,7 +602,7 @@ RETURNING epoch;
 - **迁移 `00004_market_s2b.sql`**：`market.ai_population_config` 增 `applied_version INT NOT NULL DEFAULT 0`、`applied_at TIMESTAMPTZ NULL`（记录最近一次在边界实际生效的配置版本）；新增 `market.ai_runner_state (ai_id UUID REFERENCES ai_participants(id), trade_date DATE, decision_seq BIGINT NOT NULL DEFAULT 0 CHECK (decision_seq >= 0), updated_at TIMESTAMPTZ NOT NULL DEFAULT now(), PRIMARY KEY (ai_id, trade_date))`（每 AI 每交易日决策序号，用于确定性种子与重启后 `client_order_id` 幂等）。
 - **`market/internal/ai` 纯 Go 规则包**（不 import DB / 不调用 LLM / 无外部依赖）：
   - 身份 `Identity`：`retail` / `institution` / `fund` / `capital_player` / `market_maker`；风格 `Style`：`conservative` / `steady` / `aggressive` / `trend` / `contrarian` / `speculative`；校验枚举；展示名复用 `domain.DisplayName`（每组首个 `AI 身份·风格`，后续 `#02`、`#03`…；已退休编号不回收）。
-  - `Config`（JSONB 存 `ai_participants.config`，`version` 字段标记参数版本）：`initial_capital_cents`、`max_order_value_cents`、`max_order_qty`（股）、`max_position_ratio_bps`（单标的持仓 / 流通盘，可选）、`max_participation_bps`（可选，S2c 硬约束用）、`max_cancel_rate_bps`（可选）、`decision_interval_ms`（可选）、`params`（风格指标参数覆盖，`map[string]float64`）、`maker`（`market_maker` 必填：`spread_bps` 半价差、`max_spread_bps`、`quote_qty` 每边报价股数、`inventory_target_ratio_bps`、`inventory_max_ratio_bps`、`inventory_skew_bps`、`requote_tolerance_cents`）、`initial_inventory`（做市商可选，按标的显式初始库存股数；缺省按 `inventory_target_ratio_bps × float_shares` 向下取整手）。`DefaultConfig(identity, style)` 提供 `s2b-baseline` 版基线参数（仅功能基线，S2e 校准冻结 `ai_constraints_v1` 取代；**不预置 AI 数量**）。
+  - `Config`（JSONB 存 `ai_participants.config`，`version` 字段标记参数版本）：`initial_capital_cents`、`max_order_value_cents`、`max_order_qty`（股）、`max_position_ratio_bps`（单标的持仓 / 流通盘，可选）、`max_participation_bps`（可选，S2c 硬约束用）、`max_cancel_rate_bps`（可选）、`decision_interval_ms`（可选）、`params`（风格指标参数覆盖，`map[string]float64`）、`maker`（`market_maker` 必填：`spread_bps` 半价差、`max_spread_bps`、`quote_qty` 每边报价股数、`inventory_target_ratio_bps`、`inventory_max_ratio_bps`、`inventory_skew_bps`、`requote_tolerance_cents`）、`initial_inventory`（做市商可选，按标的显式初始库存股数；缺省按 `inventory_target_ratio_bps × float_shares` 向下取整手）。`DefaultConfig(identity, style)` 返回冻结档 `ai_constraints_v1`（S2b 的 `s2b-baseline` 基线已在 S2e 校准取代，见 §5.12；**不预置 AI 数量**）。
   - 指标（纯函数，收盘序列 + 当日快照）：SMA / RSI / 布林带 / 唐奇安高低点 / 波动率 / 量比；六风格模板产出买 / 卖意图（保守型低波趋势过滤、稳健型 RSI / 布林回归、激进型突破追价、趋势型双均线 / 通道、逆向型超买超卖偏离、投机型量价动量 / 小单高频）；身份决定资金档、单笔价值 / 数量上限、集中度上限、订单类型与频率；做市商按中间价 ± 半价差双边报价、库存偏移统一调价、库存上限停止买方 / 无货停止卖方、按 `requote_tolerance_cents` 仅在旧报价偏离时撤单且撤后当轮不重复下单，保证 bid < ask。
   - 随机：`Seed(marketID, aiID, tradeDate, decisionSeq)` 由 SHA-256 派生 64 位种子 + 内置确定性 PRNG（splitmix64）；`Plan(identity, style, cfg, seed, view)` 对同一输入（含 `view` 切片排序规范化）输出同一 `[]Intent`（`place` / `cancel`）；意图量价受配置上限、涨跌停带、整手、可用资金 / 可卖数量约束，不卖空，非做市商同标的不双边同时下单；卖出只使用 `available_qty`。
 - **AI 人群配置 API（管理员）**：
@@ -655,6 +655,24 @@ RETURNING epoch;
   - 角色：`market-core strategy`（`MARKET_STRATEGY_ENDPOINT` 必填、`MARKET_INTERNAL_TOKEN`、`MARKET_STRATEGY_POLL_MS` 默认 500ms、`MARKET_STRATEGY_TIMEOUT_MS` 默认 30000、`MARKET_STRATEGY_ID` 可选），轮询 `MarketsWithPendingStrategy` 并调 `RunMarket`；`market-core` 版本 `0.4.0-s2d`。
 - **验证**：绑定校验（已有）/ 版本隔离（revoked 不生成、换绑新版本走新版本）；信号端点 PIT 截止（含等于决策日的 bar 被拒 / 历史截断 < anchor / 排序合并 / 前收缩放）/ 状态化回放 / 参数与静态检查错误 / 沙箱错误 / 内部 token；Go 运行器：每日一次幂等、BUY 预算整手与冻结约束、限价 IOC（涨停 / 跌停）、SELL 只卖可卖（T+1 锁定跳过）、策略字段落库、业务拒绝记录、失败隔离（另一绑定额度不受影响 + 手工交易不受影响）、跨日与 `running` 重claim；真 PG 下单 / 清算 / 对账 0 差异；`-race` 通过。
 
+### 5.12 S2e AI 校准、前端完善与 S2 验收实现约定（v5.11）
+
+- **AI 参数冻结 `ai_constraints_v1`**（`market/internal/ai/profiles.go::ConstraintsVersion`，`DefaultConfig` 返回值）：基于 `market/scripts/calibrate_ai.sh` 的本地受控 4 场景矩阵校准（`baseline_1x` / `tight_0p5x` / `candidate_v1` / `loose_1p5x`；2 标的 × 15 交易日 × 4 周期 × 11 个显式 AI 实验参数 + 2 个确定性参考人类账户提供价格路径与流动性消耗）；校准指标与逐场景读数见私有 `docs/private/Pn-n/P6-Sm/P6-S2-AI校准.md` 与 `logs/ai-calibration.json`；实验矩阵显式缩短指标窗口以便 15 日内六种风格可触发，**冻结的 `DefaultConfig` 保留产品默认指标窗口**；脚本使用确定性 UUID 确保非延迟指标可复现。冻结标准（开跑前固定）：资金集中度 top1 ≤ 20%、单一 AI 成交股数占比 ≤ 30%、双边平均价差 ≤ 150 bps、前五档深度 ≥ 4,000 股、最大市场偏离 ≤ 500 bps、告警总数 ≤ 50、平均撤单率 ≤ 10%、对账 0 差异；仅 `candidate_v1` 全部达标。冻结值：散户资金 50 万 / 单笔 5 千 / 500 股 / 持仓 1% / 参与率 2% / 撤单阈值 40% / 间隔 2000ms；机构 150 万 / 8 万 / 3000 / 3% / 8% / 45% / 1500ms；基金 300 万 / 15 万 / 7000 / 4% / 6% / 35% / 2000ms；资本玩家 200 万 / 20 万 / 10000 / 6% / 10% / 60% / 1000ms；做市商 300 万 / 15 万 / 8000 / 8% / 30% / 70% / 500ms，做市半价差按风格 30/35/45/50/50/65 bps，`max_spread_bps=180`，`quote_qty=1200`，库存目标 100 bps / 上限 500 bps / 偏斜 50 bps。冻结样例 `market/internal/ai/testdata/ai_constraints_v1.json`（30 组合）由 `TestFrozenConstraintsV1Sample` 防漂移；**不设默认 AI 数量，不作容量定档**（S3 定）。
+- **读模型 / API 补全**：
+  - `GET /api/v1/market/{id}/me/strategy-bindings`：登录用户本人账户的策略绑定列表（`{items:[StrategyBindingView]}`；active 在前、其后按创建时间倒序；含 revoked 历史；未入市 404 `ACCOUNT_NOT_FOUND`）。
+  - `GET /api/v1/market/{id}/leaderboard` 新增可选 `owner_type=human|ai`（服务端过滤后重算 `sufficient_count` / `insufficient_count` 再分页；其他值 422 `VALIDATION_FAILED`）。
+  - `GET /api/v1/market/{id}/settlement-report` 对 `archived` 市场同样返回不可变报告（修正 S2a 归档后只允许 `settled` 的缺口；未结算仍 409 `SEASON_NOT_SETTLED`）。
+  - 回测 API 摘要 / 详情补充 `strategy_id` 与 `strategy_version`（供前端按策略版本筛选已回测验证记录；历史记录可为 null）。
+- **前端 `/market` 工作台**：保留交易终端并新增二级视图页签（`?market=<id>&view=terminal|leaderboard|season-report|history|bindings|participants`；视图 / 赛季写回 URL，`history.replaceState` 不刷页；深链初始不提前清空 `market` 参数）：
+  - 交易终端：在 S1e 基础上新增「日 K 线」（模拟日线 `bars?interval=1d`，Lightweight Charts 空心涨 / 实心跌 + 既有 `--up`/`--down`，单 y 轴、十字准线；表格孪生）与「我的净值曲线」（`me/equity`，ECharts 单序列折线 `--series-1` 2px、单 y 轴、tooltip；表格孪生）；图表与表格切换使用不同 React key 防止 ECharts / Lightweight Charts 清理 DOM 时复用节点。
+  - 排行榜：指标（归一化 / 绝对 / 风险调整夏普）、分组（全部 / 真人 / AI）、样本充足正式榜与样本不足单列、我方行标记、分页加载；AI 行显式「AI 身份·风格 · 模拟参与者」。
+  - 赛季报告：`settled` / `archived` 只读；展示 hash（与后端逐字一致，可复制）、对账结果、三大榜单快照、市场统计与逐标的、异常行为摘要、账户明细（策略版本）与免责声明；未结算展示说明不造假数据。
+  - 历史赛季：`me/seasons` 跨赛季摘要（参与 / 已结算数、平均绝对收益、样本充足赛季平均归一化收益，标注简单平均口径）与逐赛季表，可跳转该赛季报告或终端。
+  - 策略绑定：展示当前绑定 / 解绑历史；解绑后可选择策略 → 版本 → 匹配回测记录（`strategy_id + strategy_version`）→ 可选参数 JSON → 绑定（`Idempotency-Key`；错误内联）；展示「回测 vs 当前赛季」最小并排对比（后端既有 metrics 与账户 / 最新日终快照，标注不可直接等同；不新造对比引擎）。
+  - 参与者：公开摘要表格（真人 / AI 模拟参与者 + 身份·风格 + 状态），分页；不展示 seed / config / PII。
+  - 视觉沿用 P1-T6 / S1e 设计语言（唯一品牌蓝、4px 圆角、系统字体、`.num`、38px 行高、无卡片盒 / 无装饰动效、无新增色板）；设计说明见私有 `docs/private/Pn-n/P6-Sm/P6-S2-design-brief.md`；生产 CSP 仍放行市场 API 8090（不新增外部资源）。
+- **S2 验收**：私有 `docs/private/Pn-n/P6-Sm/P6-S2-验收.md` 记录 S2 DoD 逐项证据、AI 校准结论与冻结、前端浏览器核验（Playwright 真生产构建：排行榜 / 赛季报告 hash 一致 / 历史赛季 / 参与者 / 绑定解绑与重绑 / K 线 & 净值图与表格孪生 / console & page error 0）、已知边界；不声称容量定档，不把本地单机 / 多进程写成多机 HA。
+
 ---
 
 ## 6. API 设计
@@ -695,9 +713,10 @@ RETURNING epoch;
 | GET | `/api/v1/market/{id}/me/ledger` | 我的资产流水（冻结、成交、费用、释放、解锁、调整） | 登录；可下钻分录摘要 |
 | GET | `/api/v1/market/{id}/me/equity` | 权益曲线 / 每日快照（绝对 / 归一化、`active_days`、`sample_sufficient`） | 登录；支持区间 |
 | GET | `/api/v1/market/me/seasons` | 跨赛季表现（赛季列表、收益、回撤、夏普、换手、策略版本） | 登录；跨历史赛季只读 |
+| GET | `/api/v1/market/{id}/me/strategy-bindings` | 我的策略绑定（active 在前 + revoked 历史，S2e） | 登录；未入市 404 `ACCOUNT_NOT_FOUND` |
 | POST | `/api/v1/market/{id}/me/strategy-bindings` | 绑定已回测验证日线策略 | 登录；`Idempotency-Key`；body 见 §6.3；一账户一活跃绑定 |
 | DELETE | `/api/v1/market/{id}/me/strategy-bindings/{binding_id}` | 解绑 / 暂停策略 | 登录；不影响已提交订单 |
-| GET | `/api/v1/market/{id}/leaderboard` | 排行（绝对 / 归一化收益、回撤、夏普、胜率、换手、费用） | 登录；`metric=...`；标 `active_days` / `sample_sufficient`；分页 |
+| GET | `/api/v1/market/{id}/leaderboard` | 排行（绝对 / 归一化收益、回撤、夏普、胜率、换手、费用） | 登录；`metric=...`；`owner_type=human\|ai`（S2e 可选过滤）；标 `active_days` / `sample_sufficient`；分页 |
 | GET | `/api/v1/market/{id}/settlement-report` | 赛季结算报告（`settled` 后只读；之前 404 / 409） | 登录；含 hash / 生成时间 / 排行快照 / 统计 / 口径版本 |
 | GET | `/api/v1/market/{id}/participants` | 参与者摘要（昵称、`human/ai`、AI 身份·风格标签） | 登录；不泄露 PII / 种子 / 私有参数 |
 | GET | `/api/v1/market/{id}/symbols/{symbol}/orderbook?depth=10` | 订单簿快照（带 `seq`、时间） | 登录；读 Redis / PG 快照 |
@@ -899,7 +918,7 @@ N_ai_max = min(
 |---|---|---|
 | **S0 契约与金向量（已完成，2026-12-24）** | 本 SPEC v5.1；金向量 73 条；测试 seam / I1–I14 映射；`market/` Go / 迁移 / compose / CI / 报告模板骨架；S0 冻结项确认 | SPEC 用户确认；金向量 Python 参考断言 + Go 读取测试通过并 schema 冻结；I1–I14 均有测试映射；S0 冻结项写入 SPEC / `frozen_rules`；无现有业务行为变更 |
 | **S1 单市场正确性闭环（已完成，2026-12-24）** | Go market-core（账户 / 账本 / 预留 / 订单 / 订单簿 / 集合竞价 / 连续撮合 / 清算 / Controller / 基础 Reconciler / Surveillance）；`market` schema 与迁移；REST + WS 基础（全部登录）；赛季骨架；调整请求 + 投影重建 + 审计；最小前端交易终端；**本地单机故障恢复 + 多进程测试** | F1 骨架 / F2–F8 / F12 基础 / F15 最小可用；随机并发 + 1 万+ 订单 / 撤单后对账 0 差异；幂等 / 竞态 / 调整 / 投影重建 / 引擎恢复测试通过；本地进程级故障恢复与多进程记录齐全；无 LLM；lint / 单测 / 集成绿；输出 S1 验收记录 |
-| **S2 AI + 策略 + 赛季结算 + 监控（10–14 天；进行中：S2a / S2b / S2c / S2d 已落地）** | Go AI Runner（六风格 × 五身份、做市、标签、动态配置、资金 / 参与率校准 S2）；Surveillance 超限告警 / 暂停；已回测日线策略绑定 + 交易日历决策；日权益 / 绝对与归一化收益 / 榜单 / 赛季冻结 / 报告 / 排行榜 / 归档 / 新赛季 / 跨赛季分析；前端完善 | 小规模可调 AI 下多个模拟交易日 + 完整赛季快进；真人 + 策略 + AI 同场；AI 信息隔离 / 同路径风控 / 自成交 / 参与率 / 持仓 / 撤单监控测试通过；策略绑定回测校验 / 版本隔离；赛季归档 / 新赛季隔离 / 收益公式 / 样本不足标记；对账 0 差异；AI 成本 0；输出 S2 验收记录（不声称容量定档） |
+| **S2 AI + 策略 + 赛季结算 + 监控（10–14 天；已完成：S2a / S2b / S2c / S2d / S2e）** | Go AI Runner（六风格 × 五身份、做市、标签、动态配置、资金 / 参与率校准 S2）；Surveillance 超限告警 / 暂停；已回测日线策略绑定 + 交易日历决策；日权益 / 绝对与归一化收益 / 榜单 / 赛季冻结 / 报告 / 排行榜 / 归档 / 新赛季 / 跨赛季分析；前端完善 | 小规模可调 AI 下多个模拟交易日 + 完整赛季快进；真人 + 策略 + AI 同场；AI 信息隔离 / 同路径风控 / 自成交 / 参与率 / 持仓 / 撤单监控测试通过；策略绑定回测校验 / 版本隔离；赛季归档 / 新赛季隔离 / 收益公式 / 样本不足标记；对账 0 差异；AI 成本 0；输出 S2 验收记录（不声称容量定档） |
 | **S3 单机 8C16G 基准与容量定档（5–8 天）** | 一台 8C16G Linux 云主机：微基准 / 准入 / 清算 / 端到端 / WS / 恢复；**独立运行 + 与现有 QuantSage 混合负载**两组；条件允许服务拆分；容量报告；AI 默认数量 / 参与人数推荐；按实测调优 | 一键脚本 + 原始结果 + 报告（环境口径、饱和点、首个违反 SLO 档位、两组对照、资源曲线、WAL / 恢复、`C_*` / `p_*`）；满负载 / 过载后对账 0 差异；用户确认容量配置与 `ai_population_config` 推荐版本 |
 | **S4 双机部署与故障演练（12–18 天）** | 两台 8C16G 云服务器：LB / VIP、API / WS 双实例、Engine leader / standby + lease / epoch、Controller 选主、PG 连接重试、outbox / 清算多实例租约、客户端重连；可选级别 C（第三节点 / 托管 PG HA、NATS 3 节点）；演练附录 B；runbook | 级别 B 矩阵通过（应用层已确认写入在 PG 正常提交下不丢不重；leader 切换 RTO 实测；对账 0 差异）；报告逐项记录机器数量 / 角色 / 网络 / DB 部署 / 故障场景 / RPO / RTO / 降级容量；级别 C 单列；**不将双机应用部署写成完整 HA** |
 | **S5 压力长稳、可观测与收口（7–10 天）** | 1h soak；8 周赛季快进；过载 / 降级 / 恢复演练（备份恢复 + 日志重建 + 投影重建）；混合负载复验；Grafana / 告警 / SLO 看板；安全 / 鉴权 / 调整审计测试；依赖扫描；文档 / 演示 / 面试材料 | NFR 指标有证据；全赛季 / 跨赛季对账 0 差异；安全测试通过；S0–S5 产物归档；用户验收并决定 tag / release |
@@ -924,7 +943,7 @@ N_ai_max = min(
 | S2b | AI Runner（六风格 × 五身份 / 做市 / 种子随机 / 公开数据隔离）+ 动态人群配置：迁移 `00004_market_s2b.sql`；`internal/ai` 纯规则包（配置 / 指标 / 六风格 / 五身份 / 做市 / 确定性种子）；`ai_population_config`（乐观锁）+ 边界生效（注资 / 初始库存 / 退休 / 审计）；`ai-participants` / `ai-population` API；`AIPublicView` 信息隔离；`AIRunner` + `market-core ai` 角色 | ✅ 完成 | 见私有 `docs/private/Pn-n/P6-Sm/P6-S2.md`（S2b 交付记录）与测试结果 |
 | S2c | 准入前约束 + Surveillance 扩展 + 暂停恢复：迁移 `00005_market_s2c.sql`（`surveillance_daily.max_symbol_position_ratio`）；`RiskLimits`（`rules.risk_limits` default / by_risk_tier + AI config 取更严格值）与 `REJECT_RISK_LIMIT` / `RISK_REJECT` detail / `RISK_LIMIT_REJECT` 告警；`Surveillance` 新告警类型（`POSITION_LIMIT` / `PARTICIPATION_LIMIT` / `ORDER_RATE`）+ `rules.surveillance` 阈值 + `pause_on_breach` 自动暂停；`PauseAccount` / `ResumeAccount` + HTTP `surveillance/{account_id}/pause|resume`（冻结 / AI paused、撤未成交、保留持仓资金、审计）；`market-core surveillance` 角色 | ✅ 完成 | 见私有 `docs/private/Pn-n/P6-Sm/P6-S2.md`（S2c 交付记录）与测试结果 |
 | S2d | 已回测日线策略 `pre_open` 决策运行器：迁移 `00006_market_s2d.sql`（`strategy_runs` 每日一次幂等 / 信号映射结果 / 失败记录）；Python `POST /internal/market/strategy-decision`（内部 token；PIT 历史日线 `< anchor_date` + qfq 前收缩放 + 市场模拟日线 `< decision_date` + 合并 / lookback；沙箱 `kind="signals"` 状态化回放仅取最后一根信号）；Go `StrategyRunner` + `market-core strategy` 角色（`opening_auction` / `continuous` 触发、BUY 配额整手限价 IOC 涨停价、SELL 只卖可卖批次限价 IOC 跌停价、`origin=strategy` + `strategy_id` / `strategy_version` / `backtest_run_id` 落库、业务拒绝记录、失败隔离、`running` 陈旧 claim 重 claim） | ✅ 完成 | 见私有 `docs/private/Pn-n/P6-Sm/P6-S2.md`（S2d 交付记录）与测试结果 |
-| S2e | AI 校准 + 前端完善 + S2 验收 | ⏳ 待启动 | — |
+| S2e | AI 校准 + 前端完善 + S2 验收：`internal/ai` 冻结 `ai_constraints_v1`（`market/scripts/calibrate_ai.sh` 4 场景确定性矩阵 + `testdata/ai_constraints_v1.json`）；`GET me/strategy-bindings`、榜单 `owner_type` 过滤、归档报告读取修复、回测摘要 / 详情 `strategy_id`/`strategy_version`；前端 `/market` 工作台（交易终端 + 日 K 线 / 净值曲线 + 表格孪生、排行榜、赛季报告、历史赛季、策略绑定、参与者）；Playwright 生产构建 25/25 断言 + 0 console/page error | ✅ 完成 | 校准报告 `P6-S2-AI校准.md`；验收记录 `P6-S2-验收.md`；截图 `logs/p6-s2e-*.png` |
 
 ### 9.2 S0 执行清单（已完成）
 
@@ -1017,6 +1036,7 @@ N_ai_max = min(
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-24 | v5.11 | **S2e 完成，S2 全部完成（S3 待启动）**：§5.12 实现约定——`ai_constraints_v1` 冻结（`market/scripts/calibrate_ai.sh` 4 场景矩阵 + `testdata/ai_constraints_v1.json` + 校准报告；不设默认 AI 数量 / 不声称容量定档）；`GET /api/v1/market/{id}/me/strategy-bindings`；排行榜 `owner_type=human\|ai` 过滤；`archived` 市场结算报告可读（修复）；回测 API 补 `strategy_id` / `strategy_version`；前端 `/market` 工作台（交易终端 + 日 K 线 / 净值曲线图表与表格孪生、排行榜、赛季报告、历史赛季、策略绑定 + 回测并排对比、参与者）；Playwright 生产构建 25/25 通过、console/page error 0；Go 全量 / Python 目标测试 / 前端 vitest 540 通过 / lint / typecheck / build 通过。 |
 | 2026-12-24 | v5.10 | **S2d 完成（S2 进行中，S2e 待启动）**：§5.11 实现约定——迁移 `00006_market_s2d.sql`（`strategy_runs` 按绑定 / 交易日唯一、running/done/failed、signals / order_ids / error）；Python 内部端点 `POST /internal/market/strategy-decision`（`MARKET_INTERNAL_TOKEN` / 回环限制；`market_signals` PIT 历史 `< anchor_date` qfq 前收缩放 + 市场模拟日线 `< decision_date` 合并 / lookback；沙箱 `kind="signals"` 状态化回放仅回最后一根信号；静态检查 / 参数归一 / 沙箱错误信封）；Go `StrategyRunner` + `market-core strategy` 角色（`opening_auction` / `continuous` 首个可交易阶段每日每绑定一次、`strategy_runs` claim / 陈旧重claim；`version.params` 叠加 `binding.params`；标的来自回测 `request.symbol`；BUY 按 `min(可用现金, 权益/N)` 整手与 `BuyReserveCents` 约束、限价 IOC 涨停价；SELL 只卖可卖批次、限价 IOC 跌停价；订单落 `strategy_id / strategy_version / backtest_run_id`；业务拒绝记 `rejected_count`；失败隔离；版本撤销不再触发）；测试覆盖 Python 端点（PIT 截止 / 缩放 / 状态化 / 错误 / 鉴权 / 沙箱）与 Go 运行器（映射 / 幂等 / 次日 / 只卖可卖 / 失败隔离 / 业务拒绝 / 陈旧 claim / 角色子进程）/ 真 PG / `-race`。 |
 | 2026-12-24 | v5.9 | **S2c 完成（S2 进行中，S2d–S2e 待启动）**：§5.10 实现约定——迁移 `00005_market_s2c.sql`（`surveillance_daily.max_symbol_position_ratio`）；`rules.risk_limits`（default / by_risk_tier）与 AI `config` 取更严格值的生效 `RiskLimits`；准入前硬约束（单笔金额 / 数量、买单持仓占比、当日参与率）→ `REJECT_RISK_LIMIT` + `RISK_REJECT` detail + `RISK_LIMIT_REJECT` 告警，不写账本；`Surveillance` 扩展 `rules.surveillance` 阈值、`POSITION_LIMIT` / `PARTICIPATION_LIMIT` / `ORDER_RATE` 告警、`max_symbol_position_ratio`、`pause_on_breach` 自动暂停 + 审计；`PauseAccount` / `ResumeAccount` + HTTP `surveillance/{account_id}/pause|resume`（`frozen` / AI `paused`、撤未成交、保留持仓资金、幂等、`retired` 409）；`market-core surveillance` 周期角色；D14 注入与真 PG / `-race` 测试。 |
 | 2026-12-24 | v5.8 | **S2b 完成（S2 进行中，S2c–S2e 待启动）**：新增 §5.9 实现约定——迁移 `00004_market_s2b.sql`（`ai_population_config.applied_version/applied_at`、`ai_runner_state`）；`market/internal/ai` 纯 Go 规则包（六风格 × 五身份、指标、确定性 SHA-256 种子 + splitmix64、做市双边报价 / 库存偏斜 / 撤单替换、配置校验与 `s2b-baseline` 基线）；AI 人群 API `GET/PUT .../ai-population`（版本乐观锁、409 `AI_POPULATION_CONFLICT`、审计）与 `GET .../ai-participants`（管理员）；`ApplyAIPopulationAtBoundary`（`OpenMarket` / `AdvanceTradingDay` 边界生效：`genesis_funding` 注资、做市商 `initial_allocation` 初始库存与批次、退休保留资金持仓 / 撤未成交、审计、编号稳定）；`AIPublicView` 公开数据隔离（仅公开行情 + 自身账户 / 订单，不读他人 / 配置 / 未来数据）；`AIRunner` + `market-core ai` 角色（`continuous` 阶段、`decision_seq` 持久化、确定性 `client_order_id`、统一准入 / 风控 / 费率 / 清算）；测试覆盖确定性重放、30 组合法意图、做市报价 / 库存 / 撤单、信息隔离、边界注资与退休、真实 PG AI 成交对账与 `-race`。 |

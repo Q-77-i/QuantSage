@@ -1,6 +1,6 @@
 # QuantSage Roadmap
 
-> **当前状态（截至 2026-12-24）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置、S2c Surveillance 扩展 + 准入前约束 + 暂停恢复、S2d 已回测日线策略 `pre_open` 决策运行器已完成；S2e 待做）**（SPEC v5.10；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
+> **当前状态（截至 2026-12-24）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 已完成（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置、S2c Surveillance 扩展 + 准入前约束 + 暂停恢复、S2d 已回测日线策略 `pre_open` 决策运行器、S2e AI 校准 `ai_constraints_v1` + 前端工作台 + S2 验收）**（SPEC v5.11；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
 >
 > 本文只回答「做到哪了、还剩什么」。功能定义与验收见 [PRD](docs/PRD.md)，技术契约与逐项读数见 [SPEC](docs/specs/)，里程碑交付见 [CHANGELOG](CHANGELOG.md)。
 
@@ -19,14 +19,14 @@
 | P6-Sm S2b | ✅ 已完成（2026-12-24） | AI Runner + 动态人群配置：迁移 `00004_market_s2b.sql`（`applied_version/applied_at`、`ai_runner_state`）；`internal/ai` 纯规则包（六风格 × 五身份 / 指标 / SHA-256 种子 + splitmix64 / 做市双边报价·库存偏斜·撤单替换 / `s2b-baseline` 配置 / 零 LLM 无 DB 无网络断言）；`GET/PUT .../ai-population` 乐观锁 + 审计、`GET .../ai-participants` 管理员；`OpenMarket` / `AdvanceTradingDay` 边界生效（`genesis_funding` 注资 + 做市商 `initial_allocation` + 退休保留资金持仓 + 稳定编号）；`AIPublicView` 公开数据隔离；`AIRunner` + `market-core ai` 角色（`continuous` / `decision_seq` / 确定性 `client_order_id` / 统一准入费率清算）；真 PG 测试 + 角色进程重启幂等 + `-race` 通过；SPEC v5.8 |
 | P6-Sm S2c | ✅ 已完成（2026-12-24） | 准入前约束 + Surveillance 扩展 + 暂停恢复：迁移 `00005_market_s2c.sql`（`surveillance_daily.max_symbol_position_ratio`）；`rules.risk_limits` default / by_risk_tier + AI config 取更严格值；`REJECT_RISK_LIMIT` + `RISK_REJECT` detail + `RISK_LIMIT_REJECT` 告警（单笔金额 / 数量、买单持仓 / 流通盘、当日参与率，只读校验不写账本）；`rules.surveillance` 阈值 + `POSITION_LIMIT` / `PARTICIPATION_LIMIT` / `ORDER_RATE` 告警 + `pause_on_breach` 自动暂停；`PauseAccount` / `ResumeAccount` + HTTP `surveillance/{account_id}/pause|resume`（`frozen` / AI `paused`、撤未成交、保留持仓资金、审计、`retired` 409）；`market-core surveillance` 周期角色；D14 注入 / HTTP / 角色子进程 / 真 PG + `-race` 通过；SPEC v5.9 |
 | P6-Sm S2d | ✅ 已完成（2026-12-24） | 已回测日线策略 `pre_open` 决策运行器：迁移 `00006_market_s2d.sql`（`strategy_runs` 每日每绑定唯一 / 信号映射结果 / 失败记录）；Python `POST /internal/market/strategy-decision`（内部 token / 回环；PIT 历史日线 `< anchor_date` qfq 前收缩放 + 市场模拟日线 `< decision_date` 合并 / lookback；沙箱 `kind="signals"` 状态化回放仅取最后一根信号；错误信封）；Go `StrategyRunner` + `market-core strategy` 角色（首个可交易阶段每日一次、claim / 陈旧重claim、版本参数叠加绑定参数、标的来自回测 `request.symbol`、BUY 按 `min(可用现金, 权益/N)` 整手 + `BuyReserveCents` 约束限价 IOC 涨停价、SELL 只卖可卖批次限价 IOC 跌停价、订单 `origin=strategy` 落策略字段、业务拒绝记录、失败隔离、版本撤销）；Python / 真 PG / 角色子进程 / `-race` 通过；SPEC v5.10 |
-| P6-Sm S2e | ⏳ 待启动（S2 最后一片） | AI 资金档 / 参与率校准实验 + 前端完善（榜单 / 赛季报告 / 历史赛季 / 策略绑定 / 图表）+ S2 验收 |
+| P6-Sm S2e | ✅ 已完成（2026-12-24） | AI 校准 + 前端工作台 + S2 验收：`internal/ai` 冻结 `ai_constraints_v1`（`market/scripts/calibrate_ai.sh` 4 场景确定性矩阵 / 冻结样例 / 校准报告；候选资金 top1 17.44%、最大偏离 340 bps、价差 101–112 bps、零拒单、告警 30、对账 0 差异）；API 补 `GET me/strategy-bindings`、榜单 `owner_type` 过滤、归档报告可读、回测 `strategy_id`/`strategy_version`；前端 `/market` 工作台（终端 + 日 K 线 / 净值曲线与表格孪生、排行榜、赛季报告、历史赛季、策略绑定 + 回测并排对比、参与者）；Playwright 生产构建 25/25 + 0 console/page error；SPEC v5.11；验收记录 `P6-S2-验收.md` |
 | P6-Sm S3–S5 | ⏳ 待启动 | 单机 8C16G 独立 + 混合基准 → 两台 8C16G 双机 + 可选完整 DB HA → 长稳压测收口 |
 
 **P4-Sn 定位**：经过压测与故障演练验证的**单机工程化方案**，不是生产级高可用 / SLA。
 
 **P6-Sm 定位**：单一全局市场 + 固定 8 周赛季的多人机共享模拟市场；真人与零 LLM 成本 AI 共享订单簿 / 撮合，复式账本 + 异步幂等清算 + 对账，AI 两维标签与统一规则。交付按 **S0–S5 分级验证**，报告如实记录环境；**不将双机应用部署写成完整 HA，不把本地多进程写成多机 HA，不预设参与人数 / 固定 AI 数量**。功能与验收见 [PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场)，技术契约见 [P6-Sm SPEC](docs/specs/P6-Sm.md)。
 
-**下一步**：启动 P6-Sm S2e（AI 资金档 / 参与率 / 撤单率模拟实验校准与冻结版本 + 前端设计 brief 与榜单 / 赛季报告 / 历史赛季 / 策略绑定 / 图表 + S2 验收记录）；遗留审计剩余项按计划收口。
+**下一步**：启动 P6-Sm S3（单机 8C16G 独立运行 + 与现有 QuantSage 混合负载两组基准、饱和点 / 安全容量 / AI 默认数量推荐；S3 前不预设容量结论）；遗留审计剩余项按计划收口。
 
 ## 2. 关键读数（单机演练，标注日期）
 
@@ -47,7 +47,7 @@
 
 - **P6-Sm S0（已完成，2026-12-24）**：SPEC v5.1；金向量 73 条（`backend/tests/fixtures/p6_market_golden.json`，Python 参考测试 + Go 读取测试通过）；I1–I14 seam 映射；`market/` Go / 迁移 / compose / CI 草案 / 报告模板骨架；S0 验收记录在 `docs/private/Pn-n/P6-Sm/P6-S0.md`。
 - **P6-Sm S1（已完成，2026-12-24）**：S1a–S1e 全部交付（领域内核 / 撮合内核与确定性引擎 / 持久化与引擎恢复 / API·鉴权·WS·赛季骨架 / 最小前端交易终端 + 本地多进程故障恢复）；验收记录见私有 `P6-S1-验收.md`；摘要见上表与 [P6-Sm SPEC §9.1.1](docs/specs/P6-Sm.md#911-s1-切片进展2026-12-24)。
-- **P6-Sm S2（进行中）**：S2a 多交易日推进 + 赛季闭环已完成（`00003_market_s2a.sql`、`NEW_DAY`、`next-day` + T+1 解锁、日终 `turnover` / `win_rate` / `sharpe`、`settle` 报告 + 排行榜快照 + 规范 JSON hash、`archive`、已结算榜单读快照、Controller 可选 `rules.clock`；真 PG 全量测试 + `-race` 通过）；S2b AI Runner + 动态人群配置已完成（`00004_market_s2b.sql`、`internal/ai` 六风格 × 五身份 / 做市 / 确定性种子 / `s2b-baseline`、`ai-population` 乐观锁 + 边界生效注资 / 初始库存 / 退休、`ai-participants`、`AIPublicView` 信息隔离、`AIRunner` + `market-core ai` 角色；真 PG + 角色重启幂等 + `-race` 通过）；S2c 准入前约束 + Surveillance 扩展 + 暂停恢复已完成（`00005_market_s2c.sql`、`rules.risk_limits` / `rules.surveillance`、`REJECT_RISK_LIMIT` + `RISK_LIMIT_REJECT`、`POSITION_LIMIT` / `PARTICIPATION_LIMIT` / `ORDER_RATE`、`pause_on_breach`、`PauseAccount` / `ResumeAccount` + HTTP、`market-core surveillance` 角色；D14 + 真 PG + `-race` 通过）；S2d 已回测日线策略 `pre_open` 决策运行器已完成（`00006_market_s2d.sql`、Python `/internal/market/strategy-decision` + 沙箱 `kind="signals"`、Go `StrategyRunner` + `market-core strategy` 角色、策略字段落库 / 失败隔离 / 幂等 claim；Python + 真 PG + 角色子进程 + `-race` 通过；详见 [P6-Sm SPEC §9.1.2](docs/specs/P6-Sm.md#912-s2-切片进展2026-12-24)）；S2e（AI 校准与前端 / S2 验收）待启动；S4 需租两台 8C16G 云服务器，完整 DB HA 作为可选级别 C。
+- **P6-Sm S2（进行中）**：S2a 多交易日推进 + 赛季闭环已完成（`00003_market_s2a.sql`、`NEW_DAY`、`next-day` + T+1 解锁、日终 `turnover` / `win_rate` / `sharpe`、`settle` 报告 + 排行榜快照 + 规范 JSON hash、`archive`、已结算榜单读快照、Controller 可选 `rules.clock`；真 PG 全量测试 + `-race` 通过）；S2b AI Runner + 动态人群配置已完成（`00004_market_s2b.sql`、`internal/ai` 六风格 × 五身份 / 做市 / 确定性种子 / `s2b-baseline`、`ai-population` 乐观锁 + 边界生效注资 / 初始库存 / 退休、`ai-participants`、`AIPublicView` 信息隔离、`AIRunner` + `market-core ai` 角色；真 PG + 角色重启幂等 + `-race` 通过）；S2c 准入前约束 + Surveillance 扩展 + 暂停恢复已完成（`00005_market_s2c.sql`、`rules.risk_limits` / `rules.surveillance`、`REJECT_RISK_LIMIT` + `RISK_LIMIT_REJECT`、`POSITION_LIMIT` / `PARTICIPATION_LIMIT` / `ORDER_RATE`、`pause_on_breach`、`PauseAccount` / `ResumeAccount` + HTTP、`market-core surveillance` 角色；D14 + 真 PG + `-race` 通过）；S2d 已回测日线策略 `pre_open` 决策运行器已完成（`00006_market_s2d.sql`、Python `/internal/market/strategy-decision` + 沙箱 `kind="signals"`、Go `StrategyRunner` + `market-core strategy` 角色、策略字段落库 / 失败隔离 / 幂等 claim；Python + 真 PG + 角色子进程 + `-race` 通过；详见 [P6-Sm SPEC §9.1.2](docs/specs/P6-Sm.md#912-s2-切片进展2026-12-24)）；S2e 已完成（AI 校准 `ai_constraints_v1` + 前端工作台 + S2 验收；Playwright 25/25；SPEC v5.11）；**S2 全部完成**；S4 需租两台 8C16G 云服务器，完整 DB HA 作为可选级别 C。
 - **前置 P5 必要基础能力**：Go 基础服务、鉴权（复用 users/JWT/角色）、数据库迁移、基础可观测性、可靠事件处理（outbox / 重试 / 幂等；NATS 可单节点起步）；不要求 P5 全部完成。
 - **系统性遗留审计**：P2a/P2b 已交付；P2c 测试/运维/文档已实现并验证；剩余项见 `docs/private/audit_20261030/`。
 - **全量容器化**：阻塞在 `linux/arm64` 的 CPU-only torch 方案。
@@ -60,7 +60,7 @@
 - **不做（P1–P4 范围）**：Redis Streams 全量改造、多进程 worker 池扩容、K8s、Qdrant 集群、Vault、Kafka / Celery、独立微服务拆分、GraphRAG、A2A 协议。
 - **多机 HA 口径修订**：P1–P4 仍不做多机 HA；**P6-Sm 按分级验证**——本地单机故障恢复 / 多进程（S1）→ 两台 8C16G 云服务器双机部署与故障演练（S4）→ 完整数据库 HA / 仲裁作为可选级别 C（第三节点或托管 PostgreSQL HA）；不承诺生产级 SLA，不将双机应用部署写成完整 HA。
 - **P6-Sm 首版不做**：LLM 驱动 AI；盘中实时策略 SDK / 用户自定义回调 / 任意代码执行；多房间管理 / 跨房间迁移 / 房间级运营；匿名观察者行情；管理员直接改余额 / 持仓 / 历史成交；做空 / 两融 / 期权期货 / 公司行为 / GTC / 冰山单；K8s / Kafka / 商业级 SLA。
-- **后续愿景（不排期）**：多租户 / 分布式回测 / 策略市场 / 商业化（共享市场与赛季竞赛由 P6-Sm 承接，S1（S1a–S1e）与 S2a / S2b / S2c / S2d 已完成；其余仍按触发条件评估）。触发条件（满足任一）：真实多用户流量 / 商业化诉求 / 团队扩张；角色拆分等顺延 **P4-S10 及以后**。
+- **后续愿景（不排期）**：多租户 / 分布式回测 / 策略市场 / 商业化（共享市场与赛季竞赛由 P6-Sm 承接，S1（S1a–S1e）与 S2 已全部完成；其余仍按触发条件评估）。触发条件（满足任一）：真实多用户流量 / 商业化诉求 / 团队扩张；角色拆分等顺延 **P4-S10 及以后**。
 
 ## 5. 范围冻结（草案，暂缓生效）
 

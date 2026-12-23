@@ -152,6 +152,10 @@ func TestS2ANextDaySettleArchiveHTTP(t *testing.T) {
 	if status != 200 || arch2["replayed"] != true || arch2["status"] != "archived" {
 		t.Fatalf("archive replay status=%d body=%s", status, raw)
 	}
+	status, archivedReport, raw := env.do("GET", "/api/v1/market/"+marketID+"/settlement-report", userAToken, "", nil)
+	if status != 200 || str(t, archivedReport["settlement_id"]) == "" {
+		t.Fatalf("archived settlement report status=%d body=%s", status, raw)
+	}
 	status, body, raw = env.do("POST", "/api/v1/admin/market/markets/"+marketID+"/adjustment-requests", adminToken, "late-adj", map[string]any{
 		"target_account_id": accountB, "asset_type": "CNY", "delta_cents": 100, "reason": "late",
 	})

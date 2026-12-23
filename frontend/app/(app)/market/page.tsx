@@ -15,7 +15,12 @@ export default function MarketPage() {
 
 function MarketPageInner() {
   const params = useSearchParams();
-  return <MarketTerminal initialMarketId={params.get("market")} />;
+  return (
+    <MarketTerminal
+      initialMarketId={params.get("market")}
+      initialView={params.get("view")}
+    />
+  );
 }
 
 function Bootstrap() {

@@ -51,7 +51,7 @@ func TestS2BAIPopulationAndParticipantsHTTP(t *testing.T) {
 		t.Fatalf("targets = %s", raw)
 	}
 	cfg := obj(t, obj(t, targets[0])["config"])
-	if str(t, cfg["version"]) != "s2b-baseline" || num(t, cfg["initial_capital_cents"]) <= 0 {
+	if str(t, cfg["version"]) != "ai_constraints_v1" || num(t, cfg["initial_capital_cents"]) <= 0 {
 		t.Fatalf("resolved default config = %s", raw)
 	}
 	status, body, raw := env.do("PUT", "/api/v1/admin/market/markets/"+marketID+"/ai-population", adminToken, "", map[string]any{
@@ -91,7 +91,7 @@ func TestS2BAIPopulationAndParticipantsHTTP(t *testing.T) {
 	for _, it := range arr(t, participants["items"]) {
 		p := obj(t, it)
 		names[str(t, p["name"])] = true
-		if p["status"] != "active" || num(t, p["seed"]) == 0 || obj(t, p["config"])["version"] != "s2b-baseline" {
+		if p["status"] != "active" || num(t, p["seed"]) == 0 || obj(t, p["config"])["version"] != "ai_constraints_v1" {
 			t.Fatalf("ai participant row = %s", raw)
 		}
 	}
