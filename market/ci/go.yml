@@ -1,0 +1,39 @@
+# P6-Sm S0 CI Go job draft — NOT wired into .github/workflows yet.
+# Evaluate and merge into ci.yml when S1 starts (do not block existing Python / frontend jobs).
+name: market-go
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  market-go:
+    name: market · gofmt + vet + test + build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: market
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.25.x"
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "gofmt needed:"
+            echo "$unformatted"
+            exit 1
+          fi
+      - name: vet + test + build
+        run: |
+          go vet ./...
+          go test ./...
+          go build ./...
+
+      # S1+: add goose migration validation and integration tests (real PG + NATS).

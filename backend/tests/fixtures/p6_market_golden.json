@@ -1,0 +1,1136 @@
+{
+  "cases": [
+    {
+      "expected": {
+        "display_name": "AI 资本玩家·激进型",
+        "owner_type": "ai"
+      },
+      "group": "ai",
+      "id": "ai.label.capital_player_aggressive",
+      "inputs": {
+        "identity": "capital_player",
+        "index": null,
+        "style": "aggressive"
+      }
+    },
+    {
+      "expected": {
+        "display_name": "AI 基金·稳健型",
+        "owner_type": "ai"
+      },
+      "group": "ai",
+      "id": "ai.label.fund_steady",
+      "inputs": {
+        "identity": "fund",
+        "index": null,
+        "style": "steady"
+      }
+    },
+    {
+      "expected": {
+        "display_name": "AI 机构·趋势型",
+        "owner_type": "ai"
+      },
+      "group": "ai",
+      "id": "ai.label.institution_trend",
+      "inputs": {
+        "identity": "institution",
+        "index": null,
+        "style": "trend"
+      }
+    },
+    {
+      "expected": {
+        "display_name": "AI 做市商·稳健型 #03",
+        "owner_type": "ai"
+      },
+      "group": "ai",
+      "id": "ai.label.market_maker_steady",
+      "inputs": {
+        "identity": "market_maker",
+        "index": 3,
+        "style": "steady"
+      }
+    },
+    {
+      "expected": {
+        "display_name": "AI 散户·保守型",
+        "owner_type": "ai"
+      },
+      "group": "ai",
+      "id": "ai.label.retail_conservative",
+      "inputs": {
+        "identity": "retail",
+        "index": null,
+        "style": "conservative"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 3750,
+        "gross_cents": 15000000,
+        "reserve_cents": 15003750,
+        "stamp_tax_cents": 0
+      },
+      "group": "fee",
+      "id": "fee.buy_reserve_example_100x150000",
+      "inputs": {
+        "price_cents": 150000,
+        "qty": 100,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 25000,
+        "gross_cents": 100000000,
+        "net_proceeds_cents": 99925000,
+        "stamp_tax_cents": 50000
+      },
+      "group": "fee",
+      "id": "fee.large_sell_1000x100000",
+      "inputs": {
+        "price_cents": 100000,
+        "qty": 1000,
+        "side": "sell"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 500,
+        "gross_cents": 1000000,
+        "reserve_cents": 1000500,
+        "stamp_tax_cents": 0
+      },
+      "group": "fee",
+      "id": "fee.min_commission_1000x1000",
+      "inputs": {
+        "price_cents": 1000,
+        "qty": 1000,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 500,
+        "gross_cents": 100000,
+        "reserve_cents": 100500,
+        "stamp_tax_cents": 0
+      },
+      "group": "fee",
+      "id": "fee.min_commission_100x1000",
+      "inputs": {
+        "price_cents": 1000,
+        "qty": 100,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 501,
+        "gross_cents": 2002000,
+        "reserve_cents": 2002501,
+        "stamp_tax_cents": 0
+      },
+      "group": "fee",
+      "id": "fee.rate_boundary_gross_2002000",
+      "inputs": {
+        "price_cents": 20020,
+        "qty": 100,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 2500,
+        "gross_cents": 10000000,
+        "reserve_cents": 10002500,
+        "stamp_tax_cents": 0
+      },
+      "group": "fee",
+      "id": "fee.rate_regular_gross_10000000",
+      "inputs": {
+        "price_cents": 10000,
+        "qty": 1000,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "commission_cents": 500,
+        "gross_cents": 105000,
+        "net_proceeds_cents": 104447,
+        "stamp_tax_cents": 53
+      },
+      "group": "fee",
+      "id": "fee.stamp_tax_round_sell_100x1050",
+      "inputs": {
+        "price_cents": 1050,
+        "qty": 100,
+        "side": "sell"
+      }
+    },
+    {
+      "expected": {
+        "after_balance": {
+          "available_cents": 95799950
+        },
+        "approval_required": false,
+        "before_balance": {
+          "available_cents": 95798950
+        },
+        "contra_after_available_cents": -200001000,
+        "status": "APPLIED",
+        "sum_zero": true,
+        "target_after_available_cents": 95799950
+      },
+      "group": "ledger",
+      "id": "ledger.adjustment_applied_plus_1000",
+      "inputs": {
+        "contra_account": "cash_issuer",
+        "contra_before_available_cents": -200000000,
+        "delta_cents": 1000,
+        "target_account": "buyer",
+        "target_before_available_cents": 95798950
+      }
+    },
+    {
+      "expected": {
+        "balances": {
+          "available_cents": 84996250,
+          "frozen_cents": 15003750
+        },
+        "entries": [
+          {
+            "account": "user",
+            "asset": "CNY",
+            "bucket": "available",
+            "delta": -15003750
+          },
+          {
+            "account": "user",
+            "asset": "CNY",
+            "bucket": "frozen",
+            "delta": 15003750
+          }
+        ],
+        "reserve_cents": 15003750
+      },
+      "group": "ledger",
+      "id": "ledger.buy_freeze_100_at_150000",
+      "inputs": {
+        "available_cents": 100000000,
+        "order": {
+          "limit_price_cents": 150000,
+          "qty": 100,
+          "side": "buy"
+        }
+      }
+    },
+    {
+      "expected": {
+        "entries": [
+          {
+            "account": "cash_issuer",
+            "asset": "CNY",
+            "bucket": "available",
+            "delta": -100000000
+          },
+          {
+            "account": "user",
+            "asset": "CNY",
+            "bucket": "available",
+            "delta": 100000000
+          }
+        ],
+        "sum_by_asset_zero": true
+      },
+      "group": "ledger",
+      "id": "ledger.genesis_funding_human",
+      "inputs": {
+        "initial_capital_cents": 100000000
+      }
+    },
+    {
+      "expected": {
+        "balance_rows": [
+          {
+            "account": "buyer",
+            "amount": 95798950,
+            "asset": "CNY",
+            "bucket": "available"
+          },
+          {
+            "account": "buyer",
+            "amount": 0,
+            "asset": "CNY",
+            "bucket": "frozen"
+          },
+          {
+            "account": "buyer",
+            "amount": 40,
+            "asset": "STOCK:600519",
+            "bucket": "locked"
+          },
+          {
+            "account": "seller",
+            "amount": 104196850,
+            "asset": "CNY",
+            "bucket": "available"
+          },
+          {
+            "account": "seller",
+            "amount": 0,
+            "asset": "CNY",
+            "bucket": "frozen"
+          },
+          {
+            "account": "seller",
+            "amount": 160,
+            "asset": "STOCK:600519",
+            "bucket": "available"
+          },
+          {
+            "account": "fee_income",
+            "amount": 4200,
+            "asset": "CNY",
+            "bucket": "available"
+          },
+          {
+            "account": "cash_issuer",
+            "amount": -200000000,
+            "asset": "CNY",
+            "bucket": "available"
+          },
+          {
+            "account": "securities_issuer",
+            "amount": -200,
+            "asset": "STOCK:600519",
+            "bucket": "available"
+          }
+        ],
+        "buy_order": {
+          "filled_qty": 40,
+          "remaining_qty": 0,
+          "status": "CANCELLED"
+        },
+        "buyer_fill_cash_cents": 4201050,
+        "buyer_release_cents": 6351588,
+        "buyer_reserve_initial_cents": 10552638,
+        "cash_sum_zero": true,
+        "fee_income_cents": 4200,
+        "sell_order": {
+          "filled_qty": 40,
+          "remaining_qty": 0,
+          "status": "CANCELLED"
+        },
+        "seller_net_proceeds_cents": 4196850,
+        "share_sum_zero": true
+      },
+      "group": "ledger",
+      "id": "ledger.partial_fill_40_then_cancel",
+      "inputs": {
+        "buy_order": {
+          "limit_price_cents": 105500,
+          "qty": 100
+        },
+        "buyer_initial_cash_cents": 100000000,
+        "fill_price_cents": 105000,
+        "fill_qty": 40,
+        "sell_order": {
+          "limit_price_cents": 105000,
+          "qty": 100
+        },
+        "seller_initial_cash_cents": 100000000,
+        "seller_initial_shares": 200,
+        "symbol": "600519"
+      }
+    },
+    {
+      "expected": {
+        "available_shares": 40,
+        "locked_shares": 0
+      },
+      "group": "ledger",
+      "id": "ledger.t1_unlock_40",
+      "inputs": {
+        "locked_shares": 40,
+        "sellable_date": "2026-12-25",
+        "unlock_date": "2026-12-25"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 700,
+        "limit_pct": 0.3,
+        "limit_up_cents": 1300,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.bse_30pct",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1000,
+        "symbol": "920001"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 800,
+        "limit_pct": 0.2,
+        "limit_up_cents": 1200,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.growth_board_20pct",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1000,
+        "symbol": "300750"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 9,
+        "limit_pct": 0.1,
+        "limit_up_cents": 11,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.low_price",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 10,
+        "symbol": "600519"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 900,
+        "limit_pct": 0.1,
+        "limit_up_cents": 1100,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.main_board_10pct",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1000,
+        "symbol": "600519"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 905,
+        "limit_pct": 0.1,
+        "limit_up_cents": 1106,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.rounding_half_up",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1005,
+        "symbol": "600519"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 900,
+        "limit_pct": 0.1,
+        "limit_up_cents": 1100,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.st_main_board_10pct",
+      "inputs": {
+        "is_st": true,
+        "prev_close_cents": 1000,
+        "symbol": "600000"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": 800,
+        "limit_pct": 0.2,
+        "limit_up_cents": 1200,
+        "listed": true
+      },
+      "group": "limits",
+      "id": "limits.star_board_20pct",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1000,
+        "symbol": "688981"
+      }
+    },
+    {
+      "expected": {
+        "limit_down_cents": null,
+        "limit_pct": null,
+        "limit_up_cents": null,
+        "listed": false
+      },
+      "group": "limits",
+      "id": "limits.unknown_board",
+      "inputs": {
+        "is_st": false,
+        "prev_close_cents": 1000,
+        "symbol": "123456"
+      }
+    },
+    {
+      "expected": {
+        "accepted": true,
+        "reject_code": null
+      },
+      "group": "order_guard",
+      "id": "order_guard.buy_lot_100_accepted",
+      "inputs": {
+        "action": "validate_order",
+        "lot_size": 100,
+        "qty": 100,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "accepted": false,
+        "reject_code": "REJECT_LOT"
+      },
+      "group": "order_guard",
+      "id": "order_guard.buy_lot_150_rejected",
+      "inputs": {
+        "action": "validate_order",
+        "lot_size": 100,
+        "qty": 150,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "cap_price_cents": 1100,
+        "commission_cents": 500,
+        "gross_cents": 110000,
+        "reserve_cents": 110500,
+        "stamp_tax_cents": 0
+      },
+      "group": "order_guard",
+      "id": "order_guard.market_buy_reserve_at_limit_up",
+      "inputs": {
+        "action": "market_order_reserve",
+        "limit_up_cents": 1100,
+        "qty": 100,
+        "side": "buy"
+      }
+    },
+    {
+      "expected": {
+        "accepted": true,
+        "reject_code": null
+      },
+      "group": "order_guard",
+      "id": "order_guard.t1_next_day_sell_accepted",
+      "inputs": {
+        "action": "validate_sell",
+        "buy_date": "2026-12-24",
+        "sell_date": "2026-12-25",
+        "sellable_date": "2026-12-25"
+      }
+    },
+    {
+      "expected": {
+        "accepted": false,
+        "reject_code": "REJECT_T1"
+      },
+      "group": "order_guard",
+      "id": "order_guard.t1_same_day_sell_rejected",
+      "inputs": {
+        "action": "validate_sell",
+        "buy_date": "2026-12-24",
+        "sell_date": "2026-12-24",
+        "sellable_date": "2026-12-25"
+      }
+    },
+    {
+      "expected": {
+        "reject_code": "REJECT_SYMBOL_DISABLED",
+        "tradable": false
+      },
+      "group": "order_guard",
+      "id": "order_guard.unknown_board_symbol_disabled",
+      "inputs": {
+        "action": "validate_symbol",
+        "symbol": "123456"
+      }
+    },
+    {
+      "expected": {
+        "passive_remainder_cancelled": true,
+        "policy": "cancel_passive"
+      },
+      "group": "matching",
+      "id": "policy.self_trade_prevention",
+      "inputs": {
+        "same_account_crossing_orders": true
+      }
+    },
+    {
+      "expected": {
+        "cancel_rate_monitored": true,
+        "cumulative_position_cap": true,
+        "llm_calls": 0,
+        "per_order_cap": true,
+        "same_admission_and_risk_as_human": true,
+        "self_trade_forbidden": true,
+        "spoofing_wash_forbidden": true,
+        "symbol_participation_cap": true,
+        "system_privilege": false
+      },
+      "group": "ai",
+      "id": "policy.unified_ai_constraints",
+      "inputs": {
+        "identity": "capital_player",
+        "style": "aggressive"
+      }
+    },
+    {
+      "expected": {
+        "absolute_return": "-0.05000000",
+        "pnl_cents": -5000000
+      },
+      "group": "returns",
+      "id": "returns.absolute_loss",
+      "inputs": {
+        "equity_cents": 95000000,
+        "initial_capital_cents": 100000000,
+        "kind": "absolute"
+      }
+    },
+    {
+      "expected": {
+        "absolute_return": "0.10000000",
+        "pnl_cents": 10000000
+      },
+      "group": "returns",
+      "id": "returns.absolute_profit",
+      "inputs": {
+        "equity_cents": 110000000,
+        "initial_capital_cents": 100000000,
+        "kind": "absolute"
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "0.2155062500",
+        "sample_sufficient": true
+      },
+      "group": "returns",
+      "id": "returns.normalized_10_of_40",
+      "inputs": {
+        "active_days": 10,
+        "cumulative_return": "0.05",
+        "kind": "normalized",
+        "season_days": 40
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "1.1435888100",
+        "sample_sufficient": true
+      },
+      "group": "returns",
+      "id": "returns.normalized_5_of_40",
+      "inputs": {
+        "active_days": 5,
+        "cumulative_return": "0.10",
+        "kind": "normalized",
+        "season_days": 40
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "0.7958563260",
+        "sample_sufficient": false
+      },
+      "group": "returns",
+      "id": "returns.normalized_5_of_60_ratio_below",
+      "inputs": {
+        "active_days": 5,
+        "cumulative_return": "0.05",
+        "kind": "normalized",
+        "season_days": 60
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "0.6288946268",
+        "sample_sufficient": true
+      },
+      "group": "returns",
+      "id": "returns.normalized_8_of_80_boundary_ratio",
+      "inputs": {
+        "active_days": 8,
+        "cumulative_return": "0.05",
+        "kind": "normalized",
+        "season_days": 80
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": null,
+        "sample_sufficient": false
+      },
+      "group": "returns",
+      "id": "returns.normalized_active_0",
+      "inputs": {
+        "active_days": 0,
+        "cumulative_return": "0.00",
+        "kind": "normalized",
+        "season_days": 40
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "1.5937424601",
+        "sample_sufficient": false
+      },
+      "group": "returns",
+      "id": "returns.normalized_active_lt_5",
+      "inputs": {
+        "active_days": 4,
+        "cumulative_return": "0.10",
+        "kind": "normalized",
+        "season_days": 40
+      }
+    },
+    {
+      "expected": {
+        "normalized_return": "0.2100000000",
+        "sample_sufficient": true
+      },
+      "group": "returns",
+      "id": "returns.normalized_full_20_of_40",
+      "inputs": {
+        "active_days": 20,
+        "cumulative_return": "0.10",
+        "kind": "normalized",
+        "season_days": 40
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.CANCELLED.EXPIRE",
+      "inputs": {
+        "event": "EXPIRE",
+        "from": "CANCELLED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.CANCELLED.FULL_FILL",
+      "inputs": {
+        "event": "FULL_FILL",
+        "from": "CANCELLED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.EXPIRED.CANCEL_REQUEST",
+      "inputs": {
+        "event": "CANCEL_REQUEST",
+        "from": "EXPIRED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.FILLED.CANCEL_REQUEST",
+      "inputs": {
+        "event": "CANCEL_REQUEST",
+        "from": "FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.FILLED.PARTIAL_FILL",
+      "inputs": {
+        "event": "PARTIAL_FILL",
+        "from": "FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.OPEN.ACCEPT_OPEN",
+      "inputs": {
+        "event": "ACCEPT_OPEN",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.PARTIALLY_FILLED.ACCEPT_OPEN",
+      "inputs": {
+        "event": "ACCEPT_OPEN",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.PENDING_CANCEL.ACCEPT_OPEN",
+      "inputs": {
+        "event": "ACCEPT_OPEN",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.QUEUED.CANCEL_EXECUTE",
+      "inputs": {
+        "event": "CANCEL_EXECUTE",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": null,
+        "valid": false
+      },
+      "group": "state_machine",
+      "id": "state_machine.invalid.REJECTED.ACCEPT_OPEN",
+      "inputs": {
+        "event": "ACCEPT_OPEN",
+        "from": "REJECTED"
+      }
+    },
+    {
+      "expected": {
+        "to": "PENDING_CANCEL",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.CANCEL_REQUEST",
+      "inputs": {
+        "event": "CANCEL_REQUEST",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "EXPIRED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.EXPIRE",
+      "inputs": {
+        "event": "EXPIRE",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.FULL_FILL",
+      "inputs": {
+        "event": "FULL_FILL",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.HALT_CANCEL",
+      "inputs": {
+        "event": "HALT_CANCEL",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "PARTIALLY_FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.PARTIAL_FILL",
+      "inputs": {
+        "event": "PARTIAL_FILL",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "PENDING_CANCEL",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.CANCEL_REQUEST",
+      "inputs": {
+        "event": "CANCEL_REQUEST",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "EXPIRED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.EXPIRE",
+      "inputs": {
+        "event": "EXPIRE",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.FULL_FILL",
+      "inputs": {
+        "event": "FULL_FILL",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.HALT_CANCEL",
+      "inputs": {
+        "event": "HALT_CANCEL",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "PARTIALLY_FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.PARTIAL_FILL",
+      "inputs": {
+        "event": "PARTIAL_FILL",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PENDING_CANCEL.CANCEL_EXECUTE",
+      "inputs": {
+        "event": "CANCEL_EXECUTE",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": "EXPIRED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PENDING_CANCEL.EXPIRE",
+      "inputs": {
+        "event": "EXPIRE",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": "FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PENDING_CANCEL.FULL_FILL",
+      "inputs": {
+        "event": "FULL_FILL",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PENDING_CANCEL.HALT_CANCEL",
+      "inputs": {
+        "event": "HALT_CANCEL",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": "PENDING_CANCEL",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PENDING_CANCEL.PARTIAL_FILL",
+      "inputs": {
+        "event": "PARTIAL_FILL",
+        "from": "PENDING_CANCEL"
+      }
+    },
+    {
+      "expected": {
+        "to": "FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.ACCEPT_FULL",
+      "inputs": {
+        "event": "ACCEPT_FULL",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.ACCEPT_IOC_CANCEL",
+      "inputs": {
+        "event": "ACCEPT_IOC_CANCEL",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": "OPEN",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.ACCEPT_OPEN",
+      "inputs": {
+        "event": "ACCEPT_OPEN",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": "PARTIALLY_FILLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.ACCEPT_PARTIAL",
+      "inputs": {
+        "event": "ACCEPT_PARTIAL",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": "PENDING_CANCEL",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.CANCEL_REQUEST",
+      "inputs": {
+        "event": "CANCEL_REQUEST",
+        "from": "QUEUED"
+      }
+    },
+    {
+      "expected": {
+        "to": "REJECTED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.QUEUED.ENGINE_REJECT",
+      "inputs": {
+        "event": "ENGINE_REJECT",
+        "from": "QUEUED"
+      }
+    }
+  ],
+  "frozen_rules": {
+    "leaderboard": {
+      "default_metric": "normalized_return",
+      "display_absolute_return": true,
+      "display_risk_metrics": true,
+      "insufficient_separate": true
+    },
+    "llm_allowed_for_ai": false,
+    "normalized_return": {
+      "formula": "(prod(1 + r_t)) ^ (season_days / active_days) - 1",
+      "insufficient_action": "sample_sufficient=false; separate from ranked list",
+      "min_active_days": 5,
+      "min_active_ratio_denominator": 10,
+      "min_active_ratio_numerator": 1,
+      "ratio_is_strict_less_than": true
+    },
+    "season": {
+      "start_rule": "configured trading day after latest historical bar; prev_close required",
+      "weeks": 8
+    },
+    "self_trade_policy": "cancel_passive",
+    "strategy_decision_time": "pre_open",
+    "strategy_validation": {
+      "legacy_without_task_id": "accept_if_report_valid_and_version_matches",
+      "match_strategy_id_and_version": true,
+      "report_required_keys": [
+        "metrics",
+        "equity_curve"
+      ],
+      "requires_backtest_run": true,
+      "task_id_present_requires_status": "done"
+    },
+    "universe": {
+      "limit_pct_must_be_known": true,
+      "prev_close_required": true,
+      "symbol_format": "6-digit numeric",
+      "unknown_board_or_missing_prev_close": "symbol_disabled_reject_REJECT_SYMBOL_DISABLED"
+    }
+  },
+  "generated_by": "backend/scripts/gen_market_golden_vectors.py",
+  "schema_version": 1,
+  "source": "P6-Sm SPEC v5.1; existing CostModel / a_share_rules; S0 frozen rules"
+}

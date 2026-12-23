@@ -1,0 +1,57 @@
+# P6-Sm S0 local infrastructure skeleton (PG + Redis + NATS single node).
+# Independent from ../docker-compose.yml; does not change the default stack.
+# S0: syntax-checked only (`docker compose -f market/docker-compose.s0.yml config`);
+# images are not digest-pinned yet and market-core is not wired in S0.
+# Usage (after S0): docker compose -f market/docker-compose.s0.yml up -d
+name: quantsage-market-s0
+
+services:
+  market-postgres:
+    image: postgres:18-alpine@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_USER: ${MARKET_POSTGRES_USER:-quantsage}
+      POSTGRES_PASSWORD: ${MARKET_POSTGRES_PASSWORD:-local-dev-only}
+      POSTGRES_DB: ${MARKET_POSTGRES_DB:-quantsage_market}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "127.0.0.1:${MARKET_POSTGRES_HOST_PORT:-5543}:5432"
+    volumes:
+      - market-pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    mem_limit: 1g
+    cpus: 1.0
+
+  market-redis:
+    image: redis:7-alpine@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:${MARKET_REDIS_HOST_PORT:-6480}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 192m
+    cpus: 0.25
+
+  market-nats:
+    # Draft: pin digest/version before S1 network tests.
+    image: nats:2.11-alpine
+    command: ["-js", "-m", "8222", "--store_dir", "/data"]
+    ports:
+      - "127.0.0.1:${MARKET_NATS_HOST_PORT:-4223}:4222"
+      - "127.0.0.1:${MARKET_NATS_MONITOR_PORT:-8223}:8222"
+    volumes:
+      - market-natsdata:/data
+    mem_limit: 128m
+    cpus: 0.25
+
+volumes:
+  market-pgdata:
+  market-natsdata:

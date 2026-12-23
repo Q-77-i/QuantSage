@@ -1,0 +1,932 @@
+# QuantSage SPEC · P6-Sm（多人机共享模拟金融市场）
+
+> 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.23）→ 本文（技术规格）→ 代码
+>
+> 版本 **v5.1** ｜ 2026-12-24 ｜ 状态：**S0 已完成**——契约与 S0 冻结项已确认；金向量（73 条，Python 参考 → JSON）、测试 seam 清单、Go / 迁移 / compose / CI / 报告模板骨架已交付；S1 待启动。
+>
+> 本文覆盖 PRD §2.5 的 P6-Sm S0–S5。**前置**：不要求 P5 全部完成，但 S0/S1 启动前须具备 P5 必要基础能力：Go 基础服务、鉴权（复用 `public.users` / JWT / 角色）、`market` schema 版本化迁移、基础可观测性（Prometheus 指标 / JSON 日志 / request_id / 健康检查）、可靠事件处理（outbox / 重试 / 幂等；NATS JetStream 可先单节点）。P6 不重复造两套网关 / 总线。
+>
+> 本 SPEC 接受的拍板（2026-12-24，十项）：全局市场 + 按标的分片；固定 8 周赛季、中途加入区分绝对 / 归一化收益；真人统一 100 万模拟资金、AI 资金档 S2 校准；首版仅手工 + 已回测日线策略；本地单机故障恢复 / 多进程 → 两台 8C16G 云服务器双机 → 可选完整 DB HA；必测独立 + 混合负载；AI 默认数量 S3 定、展示「AI 身份·风格」、仅登录访问；高波动 AI 同规则、监控、无特权；首版单全局市场不做多房间运营；管理员只追加调整分录 + 审计、投影异常重建优先。
+
+## 目录
+
+| 节 | 内容 |
+|---|---|
+| [§1](#1-规划基线与范围) | 现状复用边界、定位、范围、非目标 |
+| [§2](#2-领域模型) | 统一语言、聚合、赛季与收益口径、订单状态机、账本、AI、不变量 |
+| [§3](#3-核心业务流程) | 加入、下单、撮合、撤单、清算对账、故障恢复、策略与 AI、赛季结算 |
+| [§4](#4-系统架构) | 逻辑架构、组件、数据流、部署分级、一致性、安全、可观测 |
+| [§5](#5-数据库设计) | `market` schema、核心表、约束、事务与锁、分区归档 |
+| [§6](#6-api-设计) | 约定、登录端点、下单示例、WebSocket、管理端点 |
+| [§7](#7-容量评估与-slo) | 负载模型、基准矩阵、SLO、8C16G 预算、AI 默认数量定档 |
+| [§8](#8-技术选型与迁移) | 选型、P5 前置、迁移规则 |
+| [§9](#9-实施计划与验收s0s5) | S0–S5 工作包、S0 清单、依赖 |
+| [§10](#10-测试策略与闸门) | 单元 / 金向量 / 属性 / 集成 / 故障 / 性能 / 安全 |
+| [§11](#11-已知边界与风险) | 边界、风险与反模式 |
+| [§12](#12-实施级待细化项) | 不阻塞 S0 的参数与确认阶段 |
+| [§13](#13-变更记录) | 版本记录 |
+| [附录 A](#附录-a费用与规则金向量s0-冻结格式) | 金向量格式与示例 |
+| [附录 B](#附录-b故障演练矩阵) | 本地 / 双机 / 可选完整 HA 分级矩阵 |
+
+---
+
+## 1. 规划基线与范围
+
+### 1.1 现状与复用边界（2026-12-24 仓库快照）
+
+| 现有能力 | 现状 | P6-Sm 处置 |
+|---|---|---|
+| 用户、JWT 会话、`users.token_version`、`role=admin` | `app/core/auth.py`、`api/auth.py`、`schema.py::users` | **复用**：Go Gateway 验签并校验版本 / 角色；市场账户挂 `users.id` |
+| 策略、`strategy_versions`、静态检查、沙箱 | `app/strategy/*`、`strategies` / `strategy_versions` | **复用**：仅允许已完成回测验证的日线策略按交易日历约定时点生成信号；不做盘中回调 / 任意代码 |
+| 回测记录 | `backtest_runs`（含 `strategy_id` / `strategy_version` / `task_id`） | **复用**：绑定前校验存在匹配版本的成功回测记录（§3.7） |
+| A 股规则与费用 | `app/backtest/a_share_rules.py`（整手 100、板块 10/20/30%、ST、涨跌停价、T+1）、`costs.py`（佣金万 2.5 最低 5 元、卖出印花税 0.05%） | **复用口径**：Python 生成金向量；Go 以整数分重实现并对拍；共享市场不叠加固定滑点（订单簿冲击替代） |
+| 交易日历、日线、名称字典 | `app/data/{calendar,bars,naming}.py` | **复用**：赛季起止、历史前收 / 指标预热、ST；新市场开始后价格由参与者订单生成 |
+| 个人模拟盘 `paper_*` | 日线重放、单用户、决策 1:1 成交 | **不复用表 / 撮合**；仅借鉴 SQL 状态守卫、确定性 id、服务端文案 |
+| 任务队列、幂等、outbox 思想 | `api/idempotency.py`、`tasks` 表、P5 规划 | **复用模式**；共享市场独立建表 |
+| P5 必要基础能力 | 规划中（Go / NATS / outbox 未交付） | **前置最小集**见文首；S1 可先用 PG 命令表 + 本地单机 Go 服务；不重复造两套 |
+| WebSocket / 多机 HA | 现有仓库无 WebSocket；P4 明确不做多机 HA | **P6 新增**；按 §4.4 分级验证 |
+
+### 1.2 定位与目标
+
+**定位**：让 QuantSage 形成「策略研究 → 回测验证 → 进入共享模拟市场交易 → 赛季结算 / 复盘 / 排行」的闭环。真人用户与零 LLM 成本的 AI 参与者进入**同一全局市场**，共享订单簿、撮合与流动性，交易行为相互影响。
+
+**目标**：
+
+1. 单全局市场 + 按 `symbol` 分片撮合；固定 8 周赛季，允许中途加入；赛季结束冻结交易、生成不可变结算报告与排行榜；新赛季新 `market_id`，历史保留支持跨赛季分析。
+2. 真实金融系统的订单生命周期、复式账本、预留、清结算、对账、幂等、并发控制、故障恢复与分级 HA 演练；**资金正确性优先于吞吐**。
+3. 零 LLM 成本的 AI 参与者：风格 × 身份两维标签，统一规则与行为监控，默认数量由 S3 容量测试决定。
+4. 首版策略接入克制：真人手工 + 已验证日线策略；先把交易系统做正确。
+5. 用可复现基准（独立运行 + 与现有 QuantSage 混合负载）、双机 8C16G 演练与对账证据支撑对外表述；**不夸大容量与 HA 级别**。
+
+### 1.3 工作包范围（S0–S5）
+
+| 工作包 | 目标 | 交付 |
+|---|---|---|
+| S0 | 契约与金向量（已完成） | 本 SPEC v5.1；金向量 `p6_market_golden.json`（73 条）；测试 seam 与 I1–I14 映射；`market/` Go / 迁移 / compose / CI / 报告模板骨架 |
+| S1 | 单市场正确性闭环（本地） | Go market-core、`market` schema、账号 / 账本 / 预留 / 订单 / LOB / 集合竞价 / 清算 / 对账 / 最小 API + WS + 前端终端 / 管理调整与审计；**本地单机故障恢复 + 多进程测试** |
+| S2 | AI、策略接入、赛季结算与监控 | AI Runner + 两维标签 + 资金档 / 参与率校准；行为监控；已回测日线策略绑定；赛季冻结 / 结算报告 / 排行榜 / 归档 / 新赛季；跨赛季分析 |
+| S3 | 单机 8C16G 基准与容量定档 | 一台 8C16G Linux 云主机：独立运行 + 与现有 RAG / 回测 / 任务混合负载（条件允许加服务拆分）；容量报告；AI 默认数量 / 参与人数推荐 |
+| S4 | 双机部署与故障演练 | 两台 8C16G 云服务器双机部署 + 故障演练；完整 DB HA / 仲裁作为可选级别 C（第三节点或托管 PG HA）；报告记录环境口径 |
+| S5 | 压力长稳、可观测与收口 | 1h soak；8 周赛季快进；超载 / 降级 / 恢复演练；Grafana / 告警；安全测试；文档 / 演示 / 面试材料 |
+
+### 1.4 非目标（首版不做）
+
+- 真实资金、券商 / 实盘接口、真实交易所实时逐笔行情；
+- 做空、融资融券、杠杆、期权期货、多币种；
+- 分红送转、拆股合股、配股、退市整理等公司行为；
+- GTC / 冰山 / 条件 / 止损 / 算法拆单等高级订单类型（AI 的 TWAP 自行拆单，不是交易所订单类型）；
+- LLM 驱动的 AI 参与者（热路径不调用 LLM）；
+- 盘中实时策略 SDK、用户自定义实时回调、任意用户代码在市场中执行；分钟 / Tick 级策略后续评估；
+- 多房间管理、跨房间迁移、房间级运营（仅保留 `market_id` 模型 / 表结构能力）；
+- 匿名观察者访问行情 / 市场数据（首版仅登录用户可见）；
+- 管理员直接修改余额 / 持仓数量 / 历史成交（只允许追加式调整分录 + 审计）；
+- Kubernetes、Kafka、多区域容灾、商业级 SLA；K8s 不是本阶段目标。
+
+---
+
+## 2. 领域模型
+
+### 2.1 统一语言
+
+| 术语 | 标识 | 定义 |
+|---|---|---|
+| 市场 / 赛季 | `Market` / `market_id` | 固定起止（首期 8 周）的共享世界；一赛季一 `market_id`，新赛季重新初始化，旧赛季只读保留 |
+| 交易阶段 | `phase` | `pre_open` / `opening_auction` / `continuous` / `lunch_break` / `closing_auction` / `closed` |
+| 市场状态 | `status` | `draft` / `preopen` / `trading` / `closing_freezing` / `closed` / `settled` / `archived` |
+| 参与者账户 | `Account` | 真人 / AI / 系统账户；每赛季一人一账户；记录 `entry_trade_date` / `initial_capital` |
+| AI 标签 | `identity` + `style` | 市场身份 + 交易风格；展示 `AI {身份中文}·{风格中文}`，明确为模拟参与者 |
+| 账本账户 | `LedgerAccount` | 复式记账账户：参与者现金 / 证券；系统现金发行户 / 证券发行户 / 费用收入户 |
+| 余额桶 | `bucket` | 现金 `available` / `frozen`；证券 `available`（可卖）/ `frozen`（卖单冻结）/ `locked`（T+1 锁定） |
+| 预留 | `Reservation` | 订单准入时冻结的资金 / 股数；随成交消耗，终态释放剩余 |
+| 订单 | `Order` | 一张委托；状态机、累计成交、剩余量、幂等键、预留关联 |
+| 订单事件 | `OrderEvent` | 订单状态 / 成交 / 拒绝的追加时间线 |
+| 成交 / 订单成交 | `Trade` / `OrderFill` | 买卖双方一次撮合 / 某一方在该次撮合中的成交与费用 |
+| 清算 | `Settlement` | 由引擎事件驱动的幂等复式记账过账；异步、有序、可重试 |
+| 引擎日志 / 快照 | `EngineJournal` / `EngineSnapshot` | 每 shard 可重放的输入 / 输出事件序列与状态快照 |
+| leader 租约 / epoch | `lease` / `epoch` | 单写者选主与 fencing；旧 leader 写入必须失败 |
+| 对账 | `Reconciliation` | 核对订单、成交、余额、持仓、预留、账本、引擎日志的一致性 |
+| 绝对收益 / 归一化收益 | `absolute_return` / `normalized_return` | 见 §2.3 |
+| 调整请求 | `AdjustmentRequest` | 管理员发起的追加式账本纠错；记录前后余额与审计；投影错误走重建 |
+
+### 2.2 限界上下文与聚合
+
+- **市场控制（Market Control）**：`Market` / `MarketSymbol` / `TradingDay` / `Phase` / 赛季结算；Controller 发阶段命令，引擎按序列生效。
+- **参与者（Participant）**：`Account` / `AIProfile` / `StrategyBinding` / `SurveillanceAlert`；AI 与策略只是订单来源。
+- **撮合（Matching）**：`Order` / `OrderBook`（内存）/ `EngineJournal` / `EngineSnapshot` / `Trade` / `OrderFill`；每 shard 单写者，不碰账本。
+- **账本清结算（Ledger & Settlement）**：`LedgerAccount` / `LedgerTransaction` / `LedgerEntry` / `Reservation` / `Position` / `PositionLot` / `AdjustmentRequest`；只经清算 / 调整服务变更。
+- **读模型（Read Models）**：`AccountEquityDaily` / `LeaderboardSnapshot` / `SeasonSettlement` / `MarketDataSnapshot`；可重建。
+
+边界原则：撮合只负责「订单与价格时间优先」；账本只负责「资金 / 证券转移与守恒」；两者通过**预留**和**清算任务**连接，不共享可变状态。AI / 策略订单必须走标准准入、冻结、风控、撮合、清算路径。
+
+### 2.3 赛季、入市时间与收益口径（已冻结）
+
+- **赛季**：首期固定 **8 周**（起止按交易日历取交易日；同一赛季内 `start_date` / `end_date` 冻结，后续默认周期可配置）；每赛季独立 `market_id`、独立初始资金注入与证券发行、独立订单 / 成交 / 账本 / 排行榜 / 结算报告；赛季结束不可续赛，新赛季新建 `market_id`。
+- **中途加入**：允许在 `preopen` / `trading` 加入；记录 `entry_trade_date`（首个可交易日）与 `entered_at`；加入前无收益；入市日净值为基期 1.0；真人统一初始资金 **1,000,000 元 = 100,000,000 分**；AI 按身份资金档（S2 校准）。
+- **绝对收益（Absolute Return）**：
+  - `absolute_pnl = equity_end − initial_capital`；
+  - `absolute_return = (equity_end − initial_capital) / initial_capital`；
+  - 自实际入市日起算，不做年化 / 不外推；同时展示金额与百分比。
+- **归一化收益（Normalized Return）**：
+  - 日收益率 `r_t = equity_t / equity_{t−1} − 1`（无外部出入金；入市日 `equity_entry` 为基数；若后续允许出入金按 TWR 剔除现金流）；
+  - `active_days` = 入市日起至当前已收盘交易日数；`season_days` = 赛季全部交易日数；
+  - `normalized_return = (∏(1 + r_t)) ^ (season_days / active_days) − 1`；展示时同时给出实际累计收益与 `active_days`；
+  - **S0 冻结**样本不足判据：`active_days < 5` 或 `active_days × 10 < season_days`（即严格低于赛季交易日的 10%；恰好 10% 视为充足）→ `sample_sufficient = false`，单列 / 不参与正式排名；阈值写入 `rules` 冻结；
+  - 归一化仅用于同赛季可比展示，不改变真实权益。
+- **排行榜**：同时展示 `absolute_return` 与 `normalized_return`、回撤、夏普、胜率、换手、费用；**S0 冻结**默认按 `normalized_return` 排序并展示风险指标，`sample_sufficient=false` 单列；接口支持按 `metric`（`normalized_return` / `absolute_return` / risk-adjusted）切换；是否展示基准指数对比留后续（本期不做）。
+- **赛季关闭（I13）**：最后交易日正常收盘 → `closing_freezing` / `closed` → 拒绝新单、撤单 / 过期、释放预留、完成全部 `settlement_tasks` / T+1 解锁 → 全量对账 I1–I14 → 通过后生成不可变 `SeasonSettlement` + `LeaderboardSnapshot` → `settled`；失败不置 `settled` 并告警。
+- **归档与跨赛季**：旧赛季全部数据只读保留，按 `market_id` 查询；跨赛季接口按用户 / 策略聚合历史表现；新赛季新建市场与规则快照。
+
+### 2.4 订单状态机
+
+状态：`QUEUED`、`REJECTED`、`OPEN`、`PARTIALLY_FILLED`、`PENDING_CANCEL`、`FILLED`、`CANCELLED`、`EXPIRED`。终态：`FILLED` / `CANCELLED` / `EXPIRED` / `REJECTED`。
+
+| 当前 | 事件 | 目标 | 触发者 | 备注 |
+|---|---|---|---|---|
+| — | 准入校验 / 风控 / 冻结通过 | `QUEUED` | intake | 写订单 + 预留 + `engine_commands` 同一事务 |
+| — | 准入校验 / 风控拒绝 | `REJECTED` | intake | 落审计 / 拒绝码；无预留或事务回滚 |
+| `QUEUED` | 引擎接收，剩余挂单 | `OPEN` | Engine | 立即全成则直接 `FILLED` |
+| `QUEUED` | 引擎接收，部分 / 全部成交 | `PARTIALLY_FILLED` / `FILLED` | Engine | 成交与订单状态同一引擎事务 |
+| `QUEUED` | 引擎拒绝（停牌 / 阶段变化等） | `REJECTED` | Engine | 释放预留 |
+| `QUEUED` / `OPEN` / `PARTIALLY_FILLED` | 撤单请求 | `PENDING_CANCEL` | intake | 幂等；终态不可请求 |
+| `PENDING_CANCEL` | 撤单执行前仍有成交 | `PENDING_CANCEL`（累计） | Engine | `filled_qty` 增加 |
+| `PENDING_CANCEL` | 撤单执行（有剩余） | `CANCELLED` | Engine | 保留 `filled_qty`，释放剩余预留 |
+| `PENDING_CANCEL` | 撤单前已全成 / 过期 | `FILLED` / `EXPIRED` | Engine | 写 `CANCEL_REJECTED` 事件，终态不变 |
+| `OPEN` / `PARTIALLY_FILLED` | 部分 / 全部成交 | `PARTIALLY_FILLED` / `FILLED` | Engine | 累计成交不得超 `qty` |
+| `QUEUED` / `OPEN` / `PARTIALLY_FILLED` | IOC / 市价剩余撤销 | `CANCELLED` | Engine | 市价单内部强制 IOC |
+| `OPEN` / `PARTIALLY_FILLED` | 收盘 / 停牌取消 | `EXPIRED` / `CANCELLED` | Engine | `EXPIRE_DAY` / 停牌命令 |
+
+约束：
+
+- 订单字段：`qty > 0`；`0 ≤ filled_qty ≤ qty`；`remaining_qty ≥ 0`；`filled_qty + remaining_qty ≤ qty`；非终态 `remaining_qty = qty − filled_qty`；终态 `remaining_qty = 0`（被拒单 `filled=0, remaining=0`）。
+- 只有 `QUEUED` / `OPEN` / `PARTIALLY_FILLED` / `PENDING_CANCEL` 可产生成交；终态后任何命令不得产生成交 / 新预留；终态必须有清算释放任务。
+- 首版订单类型：`limit` / `market`；有效期：`day` / `ioc`；不支持 GTC。市价单转换为「对手方最优价成交、买入上限涨停价 / 卖出下限跌停价、剩余立即撤销」的 IOC 限价单；集合竞价阶段不接受市价单。
+- 非法状态转移 REST 返回 409；引擎收到重复 / 非法命令写 `INVALID_COMMAND` 事件并告警，不静默执行。
+
+### 2.5 账本、费用与持仓
+
+**账本账户**：每个参与者一个现金账户（`CNY`，桶 `available` / `frozen`）和每标的证券账户（`STOCK:<symbol>`，桶 `available` / `frozen` / `locked`）；每个市场三个系统户：`cash_issuer`、`securities_issuer`、`fee_income`。
+
+| 事务类型 | 分录（示意） | 说明 |
+|---|---|---|
+| `GENESIS_FUNDING` | 现金发行户 `−X`；参与者现金 `available +X` | 初始资金；真人 100 万 / AI 档位 |
+| `INITIAL_ALLOCATION` | 证券发行户 `−Q`；参与者证券 `+Q`（按规则 `locked` 或 `available`） | 发行库存；总量进入对账 |
+| `FREEZE_BUY` | 参与者现金 `available −R`；`frozen +R` | `R = 限价 × 数量 + 费用上限`；市价用涨停价 |
+| `FREEZE_SELL` | 参与者证券 `available −Q`；`frozen +Q`；必要时现金 `available −fee_reserve`、`frozen +fee_reserve` | 只冻结 `sellable_date ≤ 当前交易日` 的批次（FIFO）；费用可能超过成交额时冻结现金兜底 |
+| `SETTLE_BUY` | 买方现金 `frozen −(成交额 + 买方费用)`；买方证券 `locked +qty`；卖方现金 `available +(成交额 − 卖方费用)`；卖方证券 `frozen −qty`；费用户 `+买卖双方费用` | 买卖双方 + 费用户在同一复式事务平衡 |
+| `RELEASE` | 冻结剩余现金 / 证券由 `frozen` 回 `available`；卖单费用预留同理 | 终态释放；引擎保证在全部成交事件之后 |
+| `UNLOCK_T1` | 同账户证券 `locked −qty`；`available +qty` | 仅 `sellable_date ≤ 下一交易日` 的批次 |
+| `ADJUSTMENT` | 目标账户与对偶系统户成对分录；平衡 | 只追加；必须关联 `adjustment_request`，记录前后余额与审计 |
+
+**费用与舍入**（复用现有 `CostModel` 口径）：
+
+- 佣金双边万 2.5（`25/100000`），单笔最低 5 元 = `500` 分；印花税卖出 0.05%（`5/10000`）；共享市场**不叠加固定滑点**（订单簿冲击替代）；首版不另收过户费。
+- 全程整数分 / 整数股：价格 `BIGINT` 分、数量 `BIGINT` 股；费用按整数有理数计算，`ROUND_HALF_UP` 到分；Python `CostModel` / `a_share_rules` 生成金向量，Go 对拍。
+- 现有 `a_share_rules.TICK = 0.005` 是原始行情贴价容差；共享市场最小报价单位为 1 分（0.01 元）。
+- 买入冻结示例：100 股 @ 1500.00 元（150000 分）= 15,000,000 分；佣金 `max(15,000,000×25/100000=3750, 500)=3750` 分；冻结 **15,003,750 分**。
+
+**持仓批次与成本**：
+
+- 每笔买入生成 `PositionLot`（`buy_date`、`sellable_date = 下一交易日`、`cost_price`、`cost_fees`、`remaining_qty`、`frozen_qty`）；卖出按 FIFO 消耗可卖批次；已实现盈亏 = 卖方净得 − 被消耗批次成本（含分摊买入费用）。
+- 买入当日 `locked`；下一交易日 `UNLOCK_T1` 后 `available`（可卖）；卖出冻结只从 `available` 批次扣；禁止卖空。
+- 首版不做分红送转 / 拆股 / 再发行；新增标的 / 再发行走管理员命令并记发行事务。
+
+**纠错（已拍板）**：
+
+- 管理员**不得直接修改**余额、持仓数量或历史成交记录；系统不提供改余额 / 改持仓 / 改成交 API / 控制台 / 运维 SQL 通道。
+- 投影异常（余额表 / 持仓读模型与 `ledger_entries` / `positions_lots` / `engine_journal` 不一致）→ 优先调用 `projections/rebuild` 从原始流水 / 事件重建并复对账；**不得用调整掩盖投影 bug**。
+- 经济错账 → 管理员发起 `AdjustmentRequest`：对象 / 账户、金额（带符号）、原因、操作人 / 时间、关联订单 / 成交 / 异常事件、`before_balance`、`after_balance`、审计；系统校验（存在性、范围 / 符号、复式平衡、幂等键、关联事件）通过后，在一个事务内写平衡调整分录 + 更新投影 + 审计；首版 `approval_required=false`，保留 `approval_status` / `approved_by` / `approved_at` 供后续双人复核。
+
+### 2.6 AI 参与者：风格 × 身份
+
+**原则**：
+
+- 零 LLM：确定性规则 + 指标 + 带种子随机；不调用外部付费模型；每个 AI 可由 `(config, seed, 行情)` 重放。
+- 两维正交：**风格**决定怎么交易；**身份**决定资金与约束（资金档、单笔 / 累计持仓、参与率、频率、做市义务等）。
+- **统一规则、无系统特权**：AI 与真人同订单准入、冻结、风控、撮合、清算、费率；禁止自成交；单笔订单上限；单标的累计持仓上限；单标的成交参与率上限；撤单率与异常交易监控；禁止虚假申报 / 对倒；超限可拒绝 / 告警 / 暂停新单并审计；AI 差异只体现在策略与风险偏好。
+- **透明标签**：`AI {身份中文}·{风格中文}`（重名加编号，如「AI 散户·保守型 #03」）；API / UI / 榜单明确 `owner_type=ai` 与模拟参与者标识；不伪装真人；不暴露内部种子 / 私有参数。
+- **信息公平**：AI 只读公开行情（当前 / 历史模拟 K 线、公开订单簿档位、成交明细）与自己的账户；**不得读**他人订单、身份、持仓、AI 参数、未来数据；AI 模板不读取私有接口。
+- **默认数量**：不提前固定；由 S3 容量测试决定推荐值；S2 仅按功能 / 行为实验需要配置可调数量；`ai_population_config` 不预置写死默认值。
+- **允许高波动 AI**：允许激进型、投机型、资本玩家等丰富行为差异；资本玩家是集中、快速的大额投机者，受参与率 / 持仓 / 撤单率约束，不实现操纵。
+
+**风格（`style`）**：`conservative` 保守型、`steady` 稳健型、`aggressive` 激进型、`trend` 趋势型、`contrarian` 逆向型、`speculative` 投机型。
+
+**身份（`identity`）**：`retail` 普通散户、`institution` 机构投资者、`fund` 大型基金、`capital_player` 资本玩家、`market_maker` 做市商（补充身份，用户列的「等」）。资金档示例（非最终数字，S2 校准）：retail 5 万–100 万；institution 500 万–5000 万；fund 5000 万–5 亿；capital_player 1000 万–1 亿；market_maker 2000 万–2 亿 + 初始库存；均须满足 §4.5.4 校准约束，不得凭资金规模无限影响价格。
+
+**做市商**：双边报价（中间价 ± 价差，库存偏移时调整）、库存上下限、最小报价量 / 最大价差、正常交易时的报价义务、涨跌停 / 停牌 / 风险阈值暂停；费用同规则（首版无返佣）；不是特殊撮合通道。
+
+**资金档与参与率校准（S2 必做）**：
+
+- 输入：`float_shares`、ADV / 参考成交额、身份目标数量、容量测试订单率 / 成交率；
+- 约束：单笔金额 / 数量上限；单标的累计持仓占流通盘上限；单标的成交参与率滚动窗口上限（按身份区分）；单只 AI 资金不超上限；做市商库存上下限；
+- 方法：多组参数运行模拟交易日，观察价格冲击、流动性（价差 / 深度）、成交量分布、资金集中度（前 N 大 AI 占比）、真实成交体验、异常告警与负载；选定配置冻结为规则版本与测试样例；
+- 系统兜底：即使配置有误，风控 / 撮合的持仓、单笔、参与率、撤单率、自成交约束仍生效。
+
+**动态配置**：
+
+- 管理员通过 `PUT /ai-population`（带 `version` 乐观锁）配置目标数量 / 组合，写 `admin_audit`；
+- 新增 AI 在阶段边界（开盘前 / 收盘后）创建账户，资金 / 库存必须由 `GENESIS_FUNDING` / `INITIAL_ALLOCATION` 账本事务产生，下一交易日生效；
+- 减少 AI：撤销未成交订单并释放预留；持仓默认保留为休眠账户（`retired`），可配置未来若干交易日逐步清仓；资金 / 持仓不得凭空消失；
+- 盘中不插入 / 删除 AI；管理员可立即暂停某个 AI 新单并撤未成交，持仓保留；过载保护可按优先级暂停 AI（记审计），真人不被 AI 挤掉配额。
+
+### 2.7 不变量（I1–I14）
+
+| 编号 | 不变量 | 检查点 |
+|---|---|---|
+| I1 | 每个账本事务按资产汇总的分录增量之和 = 0（复式平衡，含系统户） | 每笔过账 / 对账 |
+| I2 | 参与者现金 / 证券各桶余额 ≥ 0；`available` 不计冻结；系统发行户可为负（对应发行总量） | 每次更新 / 持续 |
+| I3 | 参与者现金 `available + frozen` = 现金账本余额；证券 `available + frozen + locked` = 持仓总股数 | 每笔清算 / 日终 |
+| I4 | 持仓总股数 = `PositionLot.remaining_qty` 之和；`frozen_qty` = 关联未终态卖单冻结量之和 | 每笔清算 / 对账 |
+| I5 | `frozen` 现金 ≥ 未终态买单未成交部分最大可能资金占用（含费用上限）；`frozen` 证券 = 未终态卖单剩余冻结股数 | 每次清算 / 对账 |
+| I6 | 订单 `filled_qty = Σ OrderFill.qty ≤ qty`；终态时 `filled_qty + 剩余未成交 = qty`，预留剩余为 0 | 每订单事件 / 对账 |
+| I7 | 每笔 `OrderFill` 恰好清算一次；账本清算事务可反向关联唯一 `fill_id`；无「已成交但永远未清算」 | 持续 / 日终 |
+| I8 | 每 shard 引擎日志 `seq` 连续无洞；订单 / 成交 / 清算事件可按 `seq` 重放得到同一状态 | 启动 / 日终 / 演练 |
+| I9 | 成交价在当日涨跌停区间内；买入整手（卖出为首版整手 / 规则允许零股）；卖出不违反 T+1（只消耗 `sellable_date ≤ trade_date` 的批次） | 每笔撮合 / 日终 |
+| I10 | 用户资产流水 = `ledger_entries` 按账户投影；任意余额可下钻到分录；无分录外余额变化 | 日终 / 对账 |
+| I11 | `(account_id, client_order_id)` 唯一；同一幂等键的撤单 / 加入 / 调整只生效一次 | 并发测试 / 对账 |
+| I12 | 参与者（含 AI）净入金 / 初始持仓可追溯；现金总量 = 发行现金 − 费用收入守恒；证券总量 = 发行总量守恒 | 日终 / 对账 |
+| I13 | 赛季关闭后：拒绝新单；全部订单终态且 `remaining_qty=0`；预留全释放；清算 / 对账任务完成；结算报告与排行榜快照一次生成、不可改（新赛季新 `market_id`） | 赛季结算 / 历史查询 |
+| I14 | 管理员无直接改余额 / 持仓 / 历史成交通道；调整只追加、复式平衡、带对象 / 金额 / 原因 / 操作人 / 时间 / 关联事件 / 前后余额 / 审计；投影异常只能从原始流水 / 事件日志重建 | 调整请求 / 对账 / 审计 |
+
+---
+
+## 3. 核心业务流程
+
+### 3.1 加入赛季与初始注资
+
+1. 登录用户（会话 cookie `qs_session`，JWT）调用 `POST /api/v1/market/{id}/accounts`（`Idempotency-Key`）。
+2. 校验市场处于 `preopen` / `trading`（允许中途加入）、用户状态正常且本赛季未开户；记录 `entry_trade_date` / `entered_at`。
+3. 单事务：建 `market.accounts`（真人 `initial_capital = 100,000,000` 分）、建现金 `ledger_accounts` / `balances`、写 `GENESIS_FUNDING`（发行户 −1 亿分，用户 available +1 亿分）、写审计；幂等重放返回既有账户。
+4. AI 开户走同账本事务模型（`GENESIS_FUNDING` / `INITIAL_ALLOCATION`），不得直接写余额；真人初始资金统一，AI 按身份档位（S2 校准）。
+5. 返回账户摘要（入市日、初始资金、绝对 / 归一化收益基准）；行情接口强制登录。
+
+### 3.2 下单：准入、风控、冻结与入队
+
+1. 客户端 `POST /api/v1/market/{id}/orders`，body 含 `client_order_id`（必填，1–64 字符，字符集受限）、`symbol`、`side`、`order_type`、`tif`、`price`（限价分）、`qty`；`Idempotency` 由 `client_order_id` 承担（`(account_id, client_order_id)` 唯一 + 请求指纹）。
+2. Gateway：鉴权（`user_id` 仅从会话取）、参数校验、限频、同键同体重放 / 同键异体 409。
+3. 准入事务（PG）：校验市场阶段 / 标的可交易 / 停牌、整手、价格档、涨跌停区间（`limit_band(prev_close, limit_pct)`）、T+1 可卖量、资金 / 持仓；条件更新扣减 `available` / 冻结可卖批次并增加 `frozen`，写 `reservation`、订单（`QUEUED` 或 `REJECTED`）、`engine_commands`、事件 / 审计；同一事务提交。被拒订单落审计（`reject_code` / `reject_reason`），幂等重放返回同结果。
+4. 买单冻结 `R = 限价 × 数量 + 费用上限`（市价用涨停价）；卖单冻结可卖股数（FIFO 冻结批次）+ 费用现金兜底；冻结只增不减直到成交消耗 / 终态释放。
+5. 命令队列在 PG：`engine_commands` 与订单 / 预留同一事务；引擎按 shard 批量拉取 pending 命令，单写者处理，写日志 / 订单 / 成交 / 清算任务 / outbox 同一事务；响应先返回 `queued`（或 `rejected`），成交由 WS / 查询推进。
+6. 幂等兜底：订单唯一键、账本 tx 幂等键、清算 `event_id` 唯一；并发同键由唯一索引判负，回读既有行。
+
+### 3.3 撮合
+
+- **连续交易**：价格优先、同价时间优先；买从卖一档起、卖价 ≤ 买单限价成交；卖对称；成交价取被动方挂单价；每笔生成 `Trade` + 两条 `OrderFill`；部分成交 FIFO。
+- **集合竞价（开盘 / 收盘）**：按「最大可成交量 → 最小剩余不平衡量 → 最接近参考价（前收 / 最新价）」确定单一成交价，按价格优先分配；未成交开盘限价单进入连续交易，收盘按规则过期；纯函数实现 + 穷举 / 属性测试；集合竞价不接受市价单。
+- **自成交防范（S0 冻结）**：同账户买卖不得撮合；采用 **`cancel_passive`**——取消被动方（挂单）剩余并释放其剩余预留、记录订单事件，主动方继续与下一对手方撮合；AI 模板避免自我对敲。
+- **涨跌停（S0 冻结）**：订单价格必须在当日 `[limit_down, limit_up]` 内；涨停 / 跌停可排队不保证成交；不设「一字板拒单」简单规则，流动性由订单簿决定；**标的必须在创建市场时映射到已知板别（`limit_pct` 非空）且 `prev_close > 0`**（前收取历史/配置参考价）；未知板别 / 无有效前收的标的不允许启用（`symbol_status=disabled`），相关订单拒 `REJECT_SYMBOL_DISABLED`（fail closed，不静默跳过涨跌停）；ST 幅度沿用现有 `a_share_rules`（当前主板 ST 为 10%，`_ST_MAIN_BOARD=0.10`）；首日涨跌停以配置的前收计算。
+- **停牌 / 暂停**：管理员停牌后新单拒绝；未终态订单默认撤销并释放（可配置只冻结挂单）；恢复需管理员动作并审计。
+- **确定性**：同命令序列 + 初始状态 → 同输出；引擎不依赖 wall clock 做价格 / 排序；随机数只在 AI 侧且带种子；Go map 遍历不得参与顺序决策（显式排序）。
+
+### 3.4 撤单与过期
+
+1. `POST /api/v1/market/orders/{order_id}/cancel`，`Idempotency-Key`；校验归属（越权 / 不存在同 404）。
+2. 已终态：`FILLED` / `EXPIRED` / `REJECTED` → 409 当前状态；已 `CANCELLED` 幂等成功；未终态写 `CANCEL_ORDER` 命令，状态 `PENDING_CANCEL`。
+3. 引擎按序列处理：仍有剩余且未终态 → `CANCELLED`（保留 `filled_qty`）+ 清算释放任务；撤单前已全成 / 过期 → `CANCEL_REJECTED` 事件保持终态。
+4. 清算 worker 处理终态释放：现金 / 证券冻结回 `available`，卖单费用现金预留释放，写 `RELEASE` 分录。
+5. 日终收盘：未终态 DAY 单由 `EXPIRE_DAY` / 收盘阶段自动 `EXPIRED`，释放预留；T+1 解锁在下一交易日前执行；日终快照 / 权益 / 榜单 / 对账随后。
+6. 赛季最后交易日：进入赛季冻结流程（§3.8）。
+
+### 3.5 清算、对账与纠错
+
+- **清算异步但原子、幂等、有序**：引擎事务写 `engine_journal` / `orders` / `order_events` / `trades` / `order_fills` / `settlement_tasks` / `outbox_events`；清算 worker 按 `(shard_id, engine_seq)` 取任务（同订单成交 / 释放先后有序）；每条任务唯一 `event_id`，`settled_events` 唯一约束幂等；一笔 `Trade` 清算是一个账本事务：按 `ledger_account_id` 升序锁账户、校验预留足够、写复式分录、更新 `balances` / `positions` / `positions_lots` / `order_fills.settled_at`；失败整事务回滚并重试，超阈值告警 / 人工队列。
+- **日终**：清空当日清算任务、全部订单终态、预留归零；生成 `account_equity_daily`（`equity = cash_available + cash_frozen + Σ qty × mark_price`，mark = 当日最后成交价 / 收盘竞价价，缺省前收）；计算指标；全量对账 I1–I14。
+- **对账分层**：事务内校验（条件更新行数、余额非负、`filled_qty ≤ qty`、预留足够、lease epoch 有效）→ 清算后校验 → 持续抽样 / 增量 → 启动 / 日终 / 赛季全量；失败可暂停标的 / 市场只读、写 `reconciliation_breaks`。
+- **修复原则**：只追加、不覆盖。投影不一致 → 从原始 `ledger_entries` / `positions_lots` / `engine_journal` 重建（`projections/rebuild`，记审计与差异）；经济错账 → `AdjustmentRequest`（§2.5 / §8.3）；禁止直接 `UPDATE balances`、改持仓、删除成交 / 分录。
+
+### 3.6 故障恢复与 leader 切换
+
+1. 每 shard 在 `shard_leases` 一行（`leader_id`、`epoch`、`expires_at`）；Engine 条件更新抢占过期租约并 `epoch + 1`，定期续租。
+2. 引擎每批命令事务先执行 fencing 守卫：对 lease 行条件 UPDATE（`leader_id`、`epoch` 匹配且未过期），0 行立即退位；新 leader 必须等过期并递增 epoch；旧 leader 后续写入失败。
+3. 新 leader：加载最新 `engine_snapshots`（state + `seq`），重放其后 `engine_journal` 到最新 `seq`，重建订单簿 / 订单索引，校验 `state_hash`，继续处理 `pending` 命令；快照按命令数 / 时间（S1 定，如每 5000 条或 5 秒）生成；日终可归档旧日志 / 快照（可延）。
+4. 客户端超时用同一 `client_order_id` 重试；未确认命令仍在 `engine_commands`，新 leader 处理；清算 / 账本任务由 `settlement_tasks` / outbox 重试；**应用层故障下已确认写入 RPO = 0（须在 PG 同步提交后返回；数据库故障按部署级别报告）**。
+5. 故障矩阵见附录 B（本地 / 双机 / 级别 C 分开记录）。
+
+### 3.7 策略绑定与 AI 运行
+
+**策略绑定（首版）**：
+
+- 仅允许真人手工下单 + 绑定**已完成回测验证**的日线策略；盘中实时 SDK、用户自定义实时回调、任意代码执行不做。
+- 绑定请求 body：`strategy_id`、`strategy_version`、`backtest_run_id`、`decision_time`、可选 `params`；**S0 冻结**校验：策略版本归属当前用户且存在；`backtest_run_id` 属于当前用户且对应回测记录的 `strategy_id` + `strategy_version` 与绑定版本一致；`report` 含 `metrics` 与 `equity_curve` 必要内容；若记录带 `task_id` 则任务状态须为 `done`；**旧记录无 `task_id`** 时，只要报告有效且版本匹配即可接受；一账户最多一个活跃绑定。
+- 执行：每个模拟交易日按交易日历约定决策时点 **`decision_time = pre_open`**（S0 冻结：盘前 / 开盘集合竞价前，使用截至前一交易日收盘的 PIT 日线）在 Python 策略沙箱运行（复用静态检查 / 隔离）；产出信号进入**统一订单提交流程**（同准入 / 冻结 / 风控 / 撮合 / 清算）；买入按配额 / 目标仓位换算整手；卖出只卖可卖批次（T+1）；不允许卖空；PIT 口径不得看到决策时点后数据。
+- 订单带 `origin=strategy`、`strategy_id`、`strategy_version`、`backtest_run_id`；同受账户级限额、限频、参与率 / 撤单率约束；策略失败不阻塞同账户手工交易或他人；版本不可变，重绑需新版本重新验证；解绑后不再生成新单，已提交订单不受影响。
+
+**AI 运行**：
+
+- AI Runner 独立 Go 进程（可多实例），按市场 tick（如 250ms–1s 或模拟时间片）计算规则信号，生成标准下单 / 撤单命令写入 intake / 命令队列；
+- 随机种子由 `(market_id, ai_id, trade_date, decision_seq)` 派生，支持确定性重放；状态从公开行情 + 自身成交 / 订单日志增量维护，可重启重建或保存轻量快照；
+- 只在公开数据发布后决策，不早于撮合结果看到未来 tick；不使用 LLM，不写账本、不改订单簿、不读他人订单；模板自律 + 引擎约束双保险；
+- 动态数量按 §2.6 在边界生效；过载可减少 AI 行动频率或暂停 AI（审计）；真人不被 AI 挤掉配额。
+
+### 3.8 赛季冻结、结算与跨赛季
+
+1. 到达 `end_date` 最后交易日 → 正常收盘（收盘集合竞价、`EXPIRE_DAY`、T+1 解锁、日终清算 / 快照 / 对账）。
+2. Controller 置 `closing_freezing` / `closed`：拒绝新单、最终撤单 / 过期、等待 `settlement_tasks` 清空；确认无未终态订单 / 剩余预留。
+3. Reconciler 全量对账（I1–I14 + 赛季专项：账户入市 / 初始资金与发行事务一致、全部成交已清算、无悬挂 outbox / 重试）；失败告警且不置 `settled`。
+4. 生成 `SeasonSettlement`（报告正文 / 快照 / hash）与 `LeaderboardSnapshot`（绝对 / 归一化收益、回撤、夏普、胜率、换手、费用；真人 / AI / 总榜；`active_days` / `sample_sufficient` 标注），写审计，状态 `settled`；重复调用幂等返回同一 `settlement_id`。
+5. 历史赛季只读；跨赛季接口按用户 / 策略聚合；新赛季新建 `market_id` 与规则 / 初始资金 / 发行，旧赛季不覆盖、不续用。
+
+---
+
+## 4. 系统架构
+
+### 4.1 逻辑架构
+
+```mermaid
+flowchart LR
+    UI["Next.js 前端<br/>交易终端 / 排行 / 历史赛季 / 管理"] --> GW["Go Gateway / Market API<br/>鉴权 · 限流 · 下单准入 · 快照读 · WS 升级"]
+    GW --> PG[("PostgreSQL 18<br/>public + market schema")]
+    GW --> RD[("Redis<br/>缓存 / 限流 / 行情快照")]
+    GW --> NATS[("NATS JetStream<br/>事件扇出 / 唤醒")]
+    GW --> WS["WS Hub"]
+    subgraph CORE["Go market-core 进程组（可同机 / 多机）"]
+        E["Engine Leader × shard<br/>单写者订单簿"]
+        ES["Engine Standby<br/>回放 / 热备"]
+        AI["AI Runner × N<br/>规则 / 随机 / 做市"]
+        ST["Settlement Worker × N<br/>幂等账本清算"]
+        CTL["Market Controller<br/>时钟 / 阶段 / 赛季冻结与结算"]
+        REC["Reconciler<br/>持续 / 日终 / 赛季对账"]
+        SV["Surveillance / Risk Monitor"]
+    end
+    E --> PG
+    ES --> PG
+    AI --> GW
+    ST --> PG
+    CTL --> PG
+    REC --> PG
+    SV --> PG
+    E -.-> NATS
+    NATS --> WS
+    WS --> UI
+    RD --> GW
+```
+
+### 4.2 组件职责
+
+| 组件 | 形态 | 职责 | 明确不做 |
+|---|---|---|---|
+| Gateway / Market API | Go（无状态 ×N） | JWT 校验、角色 / 归属校验、限频、参数校验、下单 / 撤单 / 查询 / 榜单 / 管理接口、WS 升级；**首版行情 / 市场数据接口强制登录** | 不做撮合、不直接写订单簿、不允许匿名访问市场数据 |
+| Market API 业务层 | Go | 准入事务、幂等、冻结、只读投影 | 不直接改账本分录；不提供改余额 / 持仓 / 成交接口 |
+| Engine | Go（每 shard 单 leader） | 订单簿、集合竞价 / 连续撮合、订单状态、成交、日志 / 快照、lease / epoch | 不调 LLM、不读他人私有数据、不直接改余额 |
+| Settlement Worker | Go（按 shard / 任务分片） | 消费清算任务、幂等复式记账、持仓批次 / 盈亏、终态释放 | 不修改订单状态、不重新撮合 |
+| AI Runner | Go（可多实例） | 规则 / 指标 / 随机 / 做市；走标准下单接口 | 不用 LLM、不读私有数据、不绕过风控 |
+| Market Controller | Go（lease 选主） | 时钟、阶段、开闭市、日终、T+1 解锁、快照触发、AI 配置、赛季冻结 / 结算 / 新赛季初始化、对账调度 | 不手工改账、不绕过引擎改订单；结算失败不置 `settled` |
+| Reconciler | Go | 持续 / 日终 / 启动 / 赛季对账，写 `reconciliation_runs / breaks`，提示投影重建 / 调整 | 不删除 / 覆盖数据 |
+| Surveillance / Risk Monitor | Go | 全参与者（含 AI）撤单率、参与率、单笔 / 累计持仓、自成交尝试、异常交易监控 / 告警 / 暂停 | 不将他人私有意图用于 AI 决策 |
+| Adjustment Service | Go（管理面） | 调整请求校验、追加平衡分录、前后余额快照、审计；保留审批扩展 | 不改 / 删历史分录或成交 |
+| WS Hub | Go（无状态 ×N） | 登录校验、公共 / 私有频道、快照 + 增量、限流 / 连接管理 | 不持久化权威状态 |
+| Python 现有后端 | FastAPI | 用户 / 策略 / 回测 / 研报 / 个人模拟盘；策略运行与 PIT 日线；交易日历 / 金向量 | 不参与撮合热路径 |
+| PostgreSQL | PG 18 | 权威存储：订单 / 账本 / 日志 / outbox / 对账 / 赛季结算 | — |
+| Redis | cache / coord | 限流、行情快照、缓存 | 不保余额、不作资金正确性真源 |
+| NATS JetStream | 单节点起步 / 完整 HA 阶段 3 节点 | 事件扇出、唤醒、通知流 | 不作订单 / 账本真源 |
+
+### 4.3 数据流
+
+1. **写路径**：客户端 → Gateway → PG 事务（幂等 + 风控 + 冻结 + 订单 + 命令）→ Engine 批处理（日志 + 订单 / 成交 + 清算任务 + outbox）→ Settler（账本 / 持仓）→ outbox relay → NATS → WS Hub → 客户端；状态以 PG 投影为准。
+2. **读路径**：订单簿 / 最新价 / 成交明细由引擎快照写 Redis（带 `seq`），WS 推增量；miss 时回退 PG 快照；订单 / 持仓 / 流水 / 排行直接读 PG（或日终快照 / 物化视图）；日线 / 分时由模拟成交聚合写 `bars_1m` / `symbol_days`。
+3. **控制路径**：Controller 把阶段 / 停牌 / AI 变更 / 赛季冻结写成命令（每 shard），引擎按序执行发布状态；准入与引擎阶段不一致时由引擎拒绝并释放预留。
+4. **清算路径**：`settlement_tasks` 按 `(shard_id, engine_seq)` 消费；同订单终态释放严格在该订单全部成交之后。
+
+### 4.4 部署形态与验证分级
+
+**级别 A（本地环境，S1/S2 功能开发 + 单机故障恢复 + 多进程测试）**：单机或本地 VM 起 Gateway / Engine / Settler / Controller / Reconciler / AI / PG / Redis / NATS 单节点（可同进程或独立进程）；杀 engine / settler / API 验证进程级恢复与日志 / 快照重放；明确**本地多进程不是多机 HA**。
+
+**级别 B（两台 8C16G 云服务器，S3 单机基准 + S4 双机部署与故障演练）**：
+
+- S3 先只启用其中一台 8C16G Linux 云主机做单机基准（记录云厂商 / CPU / 内存 / 磁盘 / 内核 / PG 配置 / 镜像 / 网络 / 日期）；另做独立运行与混合负载两组（§7）。
+- S4 双机：Node A / Node B 均跑无状态 Gateway / Market API / WS Hub（挂 LB / VIP）；Engine 各 1 按 shard 分散 leader、互为 standby；AI / Settler / Controller / Reconciler 分布；PG `shard_leases` + `epoch` 选主与 fencing；Controller 同 lease 机制选主。
+- 双机阶段的 PostgreSQL 先为**单主**（可放 Node A 或独立容器），**不具备自动数据库主备切换与仲裁**；实验性主备须标注无第三节点仲裁、不可安全自动切换；**双机应用部署 ≠ 完整 HA**。
+
+**级别 C（可选，完整数据库 HA / 仲裁）**：增加第三节点或使用托管 PostgreSQL HA；NATS 3 节点；Redis Sentinel / 托管；可评估服务拆分部署（市场与现有 RAG / Qdrant / 回测隔离）。报告单独成章记录机器数量、节点角色、网络拓扑、DB 复制 / 故障转移、故障场景、RPO / RTO、降级容量、对账结果；仍是个人项目级演练，不是金融生产 SLA。
+
+**报告口径**：所有性能 / HA 报告必须记录实际机器数量、节点角色、网络环境、数据库部署方式、故障场景与日期；双机结果与级别 C 结果不得混写；不将双机应用部署写成完整高可用。
+
+### 4.5 一致性、幂等与锁
+
+- **资金正确性最终防线**：数据库行锁 + 条件 UPDATE（`WHERE amount >= :need`）+ 唯一约束 + 账本复式事务 + 引擎单写者序列 + fencing epoch；**不使用 Redis 分布式锁保护余额 / 防超卖**。
+- **锁序**：多账户事务按 `ledger_account_id` 升序加锁；捕获 `40P01` / `40001` 做有限重试；事务整体幂等可重放。
+- **引擎单写者 / fencing**：每批事务条件更新 `shard_leases` 校验 `leader_id` + `epoch` + 未过期，0 行退位；新 leader 等过期且 `epoch+1`。
+- **多层幂等**：HTTP `client_order_id` / `Idempotency-Key` + 请求指纹 → 引擎命令 / 订单唯一 → 清算 `event_id` / `settled_events` → 账本 `ledger_tx.idempotency_key`；`adjust:<request_id>`、`release:<order_id>:<seq>`、`settle:<fill_id>`。
+- **清算顺序**：同订单终态释放必须晚于全部 fill；引擎 outbox / tasks 按 `(shard_id, engine_seq)` 排序。
+
+### 4.6 安全、访问范围与公平性
+
+- **认证授权**：复用 `qs_session` / JWT + `users.token_version`；`user_id` 只从已验签会话取，绝不从 body 取；账户 / 订单 / 流水查询强制归属；越权与不存在同 404；管理接口 `role=admin` + 审计。
+- **访问范围**：首版所有行情与市场数据（市场 / 标的 / 订单簿 / 成交 / K 线 / 榜单 / 参与者 / 快照 / WebSocket）**仅登录用户可访问**，匿名返回 401；未入市登录用户可看行情 / 榜单不能交易；匿名观察者暂缓（后续需单独评审）。
+- **输入安全**：整数范围、长度 / 字符集、分页上限、body 大小、参数化 SQL；AI 模板 / 配置同样校验。
+- **管理员不得直接改数**：无改余额 / 持仓 / 历史成交 API / 控制台 / 运维 SQL 通道；调整请求记录对象 / 账户、金额、原因、操作人 / 时间、关联订单 / 成交 / 异常事件、前后余额、审计；保留审批扩展；投影异常优先重建。
+- **公平透明**：AI 同路径 / 同风控 / 同费率 / 同撮合，无特权、不提前行情；展示「AI 身份·风格」并明确模拟参与者；不泄露内部种子 / 私有参数；自成交防范、单笔 / 累计持仓上限、单标的成交参与率上限、撤单率 / 异常行为监控；禁止虚假申报 / 对倒。
+- **隐私**：首版公开榜单 / 汇总 / AI 标签；不公开他人实时持仓明细与挂单意图；仅本人可查自己的订单 / 持仓 / 流水。
+- **密钥**：不写日志；`.env` 不入库；CSRF / CORS / 安全响应头沿用现有口径。
+
+### 4.7 可观测性、备份与恢复
+
+- **指标**：下单各段延迟 / 速率、journal seq / lag、命令队列深度、lease / epoch / leader 切换、订单状态分布、成交率 / 撤单率、对账差异、outbox 积压、WS 连接 / 扇出、DB 连接 / 慢查询 / 死锁、AI 行动 / 暂停 / 参与率 / 撤单率告警、赛季状态 / 结算进度。
+- **日志**：JSON 结构化，带 `request_id`、`market_id`、`shard_id`、`order_id`、`engine_seq`、`tx_id`；不打印密码 / token；关键错误（引擎拒绝、对账差异、清算重试耗尽、监控超限、调整请求、结算失败）ERROR + 告警。
+- **告警**：对账差异 > 0、leader 租约为空 / 切换、队列 / 清算 lag 超阈值、DB 复制延迟（级别 C）、磁盘 / WAL、outbox 积压、WS 错误率、AI 行为超限、赛季结算失败；演练验证触发。
+- **审计**：管理员动作（开闭市、停牌、AI 配置、调整请求、重建、结算、对账触发）写 `admin_audit`，调整请求保存前后余额与关联事件；只追加。
+- **备份 / 恢复**：PG 备份 + 校验；新市场数据同库时随现有备份；日志 / 快照可日终归档 Parquet（可延）；演练验证备份 + 归档重建对账 0 差异、引擎从快照 + 日志重建、投影从原始分录 / 日志重建；报告记录实际环境与恢复过程。
+
+---
+
+## 5. 数据库设计
+
+### 5.1 原则
+
+1. 新建独立 PostgreSQL schema **`market`**，与现有 `public` 并存；外键引用 `public.users(id)`；现有 Python `init_schema` 不动；新 schema 用版本化 SQL 迁移（`goose` 或 `golang-migrate`），启动校验迁移版本，不自动破坏性变更。
+2. 金额 / 价格 / 数量全部 `BIGINT` 整数（分 / 股），不用 FLOAT / DOUBLE / NUMERIC 做算钱；展示层格式化（`avg_fill_price` / `avg_cost` 可 `NUMERIC` 仅展示）。
+3. 追加优先：订单事件、成交、账本事务 / 分录、引擎日志、审计、结算报告只追加；纠错用追加调整，不 UPDATE / DELETE 历史；读模型可更新但带 `version` 与对账校验。
+4. 所有业务表带 `market_id`（一赛季一 market；为未来独立市场保留结构）；主键 UUIDv7 或 `BIGSERIAL`。
+5. 热表按需分区：`orders` / `order_events` / `trades` / `order_fills` / `ledger_entries` / `engine_journal` 按月或赛季分区；S3/S5 按实际量决定启用，不提前过度设计。
+6. 状态值 / 错误码用字符串 + CHECK（首版不用 PG ENUM）；与领域状态机一致。
+7. 赛季隔离：新赛季新建 market 行与初始资金 / 发行事务，旧赛季只读；跨赛季按 `market_id` + `accounts.user_id` 聚合。
+8. 管理员无直接改数通道；调整请求、审计、投影重建均只追加 / 留痕。
+
+### 5.2 核心表
+
+**`market.markets`**（市场 / 赛季，一赛季一 `market_id`）：`id UUID PK`、`name`、`season_no INT`、`status`（`draft` / `preopen` / `trading` / `closing_freezing` / `closed` / `settled` / `archived`）、`start_date DATE`、`end_date DATE`、`trade_date DATE`、`phase`（`pre_open` / `opening_auction` / `continuous` / `lunch_break` / `closing_auction` / `closed`）、`phase_seq BIGINT`、`time_scale NUMERIC`、`rules JSONB`（真人初始资金 100,000,000 分、费率版本、整手、涨跌停、AI 约束 / 参与率 / 撤单率阈值版本、归一化收益样本阈值、每赛季 8 周等冻结快照）、`season_label TEXT`、`settlement_id UUID NULL`、`opened_at` / `freezing_at` / `settled_at` / `archived_at TIMESTAMPTZ`。
+
+**`market.market_symbols`**：`market_id + symbol PK`、`display_name`、`shard_id INT`、`status`（`active` / `halted` / `delisted`）、`board_limit_pct`、`is_st BOOL`、`prev_close BIGINT`、`last_price BIGINT`、`issued_shares BIGINT`、`float_shares BIGINT`、`halt_reason`；索引 `(market_id, shard_id)`、`(market_id, status)`。
+
+**`market.trading_days`**：`market_id + trade_date PK`、`status`（`scheduled` / `open` / `closed` / `settled`）、`opened_at`、`closed_at`、`settled_at`、`phase`、`calendar_source`。
+
+**`market.symbol_days`**：`market_id + symbol + trade_date PK`、`prev_close`、`limit_up`、`limit_down`、`open`、`high`、`low`、`close`、`volume`、`amount`、`trade_count`、`status`；涨跌停价由 `limit_band(prev_close, limit_pct)` 生成，每日冻结；`bars_1m`（可延）存分时。
+
+**`market.accounts`**：`id UUID PK`、`market_id`、`owner_type`（`user` / `ai` / `system`）、`owner_id TEXT`、`user_id BIGINT NULL FK public.users`、`display_name`、`status`（`active` / `frozen` / `retired`）、`risk_tier`、`entered_at TIMESTAMPTZ`、`entry_trade_date DATE`、`initial_capital BIGINT`、`created_at`、`retired_at`；约束 `UNIQUE(market_id, owner_type, owner_id)`、`UNIQUE(market_id, user_id) WHERE user_id IS NOT NULL`、真人 `initial_capital` = 规则金额、`entry_trade_date` 入市写入后不改。
+
+**`market.ai_participants`**：`id UUID PK`、`market_id`、`account_id UUID UNIQUE FK accounts`、`name TEXT`（`AI {身份中文}·{风格中文}` + 编号）、`style`、`identity`、`config JSONB`（资金档、单笔 / 单标的 / 累计持仓上限、单标的成交参与率上限、频率、指标参数、做市报价参数、撤单率 / 异常阈值；S2 校准版本）、`seed BIGINT`、`status`（`active` / `paused` / `retired`）、`created_at`、`retired_at`；`UNIQUE(market_id, name)`；初始资金 / 库存必须来自发行事务。
+
+**`market.ai_population_config`**：`market_id PK`、`targets JSONB`、`version INT`、`updated_by BIGINT`、`updated_at`、`note TEXT`；不预置写死默认数量（S3 报告后写入推荐配置）；变更写 `admin_audit`。
+
+**`market.strategy_bindings`**：`id UUID PK`、`market_id`、`account_id`、`strategy_id UUID`、`strategy_version INT`、`backtest_run_id UUID`、`mode`（首版仅 `daily_open`）、`decision_time`、`params JSONB`、`status`（`active` / `paused` / `revoked`）、`created_at`、`revoked_at`；部分唯一索引 `UNIQUE(account_id) WHERE status='active'`；绑定校验回测记录匹配版本（§3.7）；不做实时回调 / 任意代码。
+
+**账本表**：
+
+- `market.ledger_accounts`：`id UUID PK`、`market_id`、`account_id UUID NULL`（参与者）、`system_kind`（`cash_issuer` / `securities_issuer` / `fee_income`）、`asset_type`（`CNY` / `STOCK`）、`symbol TEXT NULL`；`UNIQUE(account_id, asset_type, symbol)`（NULL 通过部分索引 / COALESCE）、`UNIQUE(market_id, system_kind) WHERE system_kind IS NOT NULL`；CNY 时 symbol 为 NULL，STOCK 时必填。
+- `market.balances`：`ledger_account_id`、`bucket`、`amount BIGINT`、`version BIGINT`、`updated_at`；PK `(ledger_account_id, bucket)`；参与者余额应用层 / CHECK ≥ 0，系统发行户可为负。
+- `market.ledger_tx`：`id UUID PK`、`market_id`、`tx_type`（`genesis_funding` / `initial_allocation` / `freeze_buy` / `freeze_sell` / `settle_trade` / `release` / `unlock_t1` / `adjustment`）、`ref_type` / `ref_id`、`idempotency_key`、`engine_seq BIGINT NULL`、`adjustment_request_id UUID NULL`、`actor_user_id BIGINT NULL`、`created_at`；`UNIQUE(market_id, idempotency_key)`。
+- `market.ledger_entries`：`id BIGSERIAL PK`、`tx_id UUID FK`、`line_no SMALLINT`、`ledger_account_id UUID`、`bucket TEXT`、`delta BIGINT`、`created_at`；`UNIQUE(tx_id, line_no)`；索引 `(ledger_account_id, id)`；每 tx 按资产汇总 Δ=0（应用层强校验，S4 前加 DB 延迟约束触发器可选项）。
+
+**预留与持仓**：
+
+- `market.reservations`：`id UUID PK`、`order_id UUID UNIQUE FK orders`、`market_id`、`account_id`、`side`、`symbol`、`cash_reserved` / `cash_remaining BIGINT`、`security_reserved` / `security_remaining BIGINT`、`status`（`held` / `released`）、`created_at`、`updated_at`；约束剩余 ≥ 0 且 ≤ 初始、终态 `released` 剩余为 0；索引 `(account_id, status)`、`(market_id, symbol, status)`。
+- `market.reservation_lots`：`reservation_id`、`lot_id`、`qty`、`consumed_qty`；PK `(reservation_id, lot_id)`；仅卖单，按 FIFO 冻结可卖批次。
+- `market.positions`：`account_id + symbol PK`、`market_id`、`total_qty`、`available_qty`、`frozen_qty`、`locked_qty`、`avg_cost`（展示派生）、`realized_pnl`、`version`、`updated_at`；CHECK 各桶 ≥ 0 且 `total = available + frozen + locked`。
+- `market.position_lots`：`id UUID PK`、`market_id`、`account_id`、`symbol`、`trade_id`、`buy_fill_id`、`buy_date`、`sellable_date`、`qty`、`remaining_qty`、`frozen_qty`、`cost_price`、`cost_fees`、`realized_pnl`；CHECK `0 ≤ frozen_qty ≤ remaining_qty ≤ qty`；索引 `(account_id, symbol, sellable_date, buy_date)`。
+
+**订单与撮合**：
+
+- `market.orders`：`id UUID PK`、`market_id`、`account_id`、`client_order_id TEXT`、`request_fingerprint TEXT`、`symbol`、`shard_id INT`、`trade_date DATE`、`side`、`order_type`（`limit` / `market`）、`tif`（`day` / `ioc`）、`price BIGINT NULL`、`qty BIGINT`、`filled_qty BIGINT DEFAULT 0`、`remaining_qty BIGINT`、`avg_fill_price NUMERIC(18,4) NULL`（仅展示）、`status`（§2.4）、`reject_code`、`reject_reason`、`reservation_id UUID NULL`、`origin`（`manual` / `strategy` / `ai` / `admin`）、`strategy_id` / `strategy_version` / `backtest_run_id NULL`、`engine_seq BIGINT NULL`、`queued_at` / `terminal_at` / `updated_at`、`version`；`UNIQUE(account_id, client_order_id)`；`qty > 0`、`filled_qty ≥ 0`、`filled_qty ≤ qty`、`remaining_qty ≥ 0`、`filled_qty + remaining_qty ≤ qty`；非终态 `remaining_qty = qty − filled_qty`，终态 `remaining_qty = 0`；索引 `(market_id, account_id, created_at DESC)`、`(market_id, symbol, status, trade_date)`、`(market_id, engine_seq)`。
+- `market.order_events`：`order_id`、`seq INT`、`event_type`（`RISK_REJECT` / `QUEUED` / `ACCEPTED` / `FILL` / `CANCEL_REQUEST` / `CANCEL_EXECUTED` / `CANCEL_REJECTED` / `EXPIRE` / `REJECT` 等）、`from_status` / `to_status`、`trade_id NULL`、`payload JSONB`、`engine_seq`、`created_at`；PK `(order_id, seq)`。
+- `market.engine_commands`：`id BIGSERIAL PK`、`market_id`、`shard_id`、`command_type`（`SUBMIT_ORDER` / `CANCEL_ORDER` / `SESSION_PHASE` / `HALT_SYMBOL` / `RESUME_SYMBOL` / `EXPIRE_DAY` / `SNAPSHOT` 等）、`payload JSONB`、`status`（`pending` / `done`）、`created_at` / `done_at`；部分索引 `(shard_id, id) WHERE status='pending'`。
+- `market.engine_journal`：`shard_id + seq PK`（每 shard 连续递增）、`epoch BIGINT`、`event_type`、`payload JSONB`、`created_at`；只追加，不允许跳号。
+- `market.engine_snapshots`：`shard_id + seq PK`、`epoch`、`state BYTEA`（压缩确定性序列化，含 schema version）、`state_hash TEXT`、`created_at`；保留最近 N 份 + 日终快照；稳定字段顺序，禁止依赖 Go map 顺序 / 不稳定 gob。
+- `market.shard_leases`：`shard_id PK`、`market_id`、`leader_id TEXT`、`epoch BIGINT NOT NULL DEFAULT 0`、`expires_at TIMESTAMPTZ NOT NULL`、`updated_at`。
+- `market.trades`：`id UUID PK`、`market_id`、`shard_id`、`symbol`、`trade_date`、`price`、`qty`、`buy_order_id`、`sell_order_id`、`buy_account_id`、`sell_account_id`、`aggressor_side`、`buy_commission` / `buy_stamp_tax` / `sell_commission` / `sell_stamp_tax BIGINT`、`engine_seq`、`settlement_status`、`created_at`、`settled_at`；索引 / 唯一约束按 shard + engine 序防重。
+- `market.order_fills`：`id UUID PK`、`trade_id`、`order_id`、`account_id`、`side`、`price`、`qty`、`commission`、`stamp_tax`、`cash_amount BIGINT`、`settled_tx_id UUID NULL`、`settlement_status`、`created_at`、`settled_at`；`UNIQUE(trade_id, order_id)`。
+- `market.settlement_tasks`：`id BIGSERIAL PK`、`market_id`、`shard_id`、`engine_seq`、`event_id UUID UNIQUE`、`task_type`（`SETTLE_TRADE` / `RELEASE_RESERVATION` / `UNLOCK_T1`）、`payload JSONB`、`status`（`pending` / `done` / `failed`）、`attempts`、`last_error`、`lease_until`、`created_at`、`processed_at`；部分索引 `(shard_id, engine_seq, id) WHERE status='pending'`。
+
+**赛季 / 监控 / 审计**：
+
+- `market.season_settlements`：`id UUID PK`、`market_id UNIQUE`、`season_no`、`start_date` / `end_date`、`settled_at`、`report JSONB`、`report_hash`、`leaderboard_snapshot_id`、`reconciliation_run_id`、`generated_by`；只追加不可改；`markets.settlement_id` 引用。
+- `market.leaderboard_snapshots`：`id UUID PK`、`market_id`、`trade_date NULL`、`scope`（`season_final` / `daily` / `league`）、`ranking_metric`、`rows JSONB`（account_id、owner_type、AI 标签、绝对 / 归一化收益、回撤、夏普、胜率、换手、费用、active_days、sample_sufficient、rank）、`generated_at`；赛季最终榜单与 `season_settlements` 同时生成。
+- `market.account_equity_daily`：`account_id + trade_date PK`、`cash_available`、`cash_frozen`、`market_value`、`equity`、`net_deposits`、`entry_trade_date`、`active_days`、`absolute_return_pct`、`normalized_return_pct`、`sample_sufficient BOOL`、`peak_equity`、`drawdown_pct`、`fees_paid`、`turnover`、`sharpe`、`win_rate`；日终写入不可改（投影异常重建；经济错账调整留痕）。
+- `market.surveillance_daily`：`account_id + market_id + trade_date PK`、`order_count`、`cancel_count`、`cancel_rate`、`trade_count`、`volume`、`max_order_value`、`max_position_ratio`、`max_symbol_participation`、`self_trade_attempt_count`、`alerts JSONB`。
+- `market.surveillance_alerts`：`id BIGSERIAL`、`market_id`、`account_id`、`symbol NULL`、`alert_type`、`severity`、`detail JSONB`、`action_taken`（`warn` / `reject` / `pause`）、`created_at`、`resolved_at`；只追加。
+- `market.adjustment_requests`：`id UUID PK`、`market_id`、`target_account_id`、`target_ledger_account_id`、`adjustment_type`、`asset_type`、`symbol NULL`、`delta_amount BIGINT`、`reason TEXT NOT NULL`、`related_ref_type` / `related_ref_id`、`before_balance JSONB`、`after_balance JSONB`、`requested_by BIGINT`、`requested_at`、`idempotency_key`、`status`（`validated` / `applied` / `rejected`）、`executed_tx_id UUID`、`executed_at`、`approval_required BOOL DEFAULT FALSE`、`approval_status TEXT`、`approved_by` / `approved_at`；`UNIQUE(market_id, idempotency_key)`；`delta_amount <> 0`；索引 `(market_id, target_account_id, created_at DESC)`、`(status)`。
+- `market.reconciliation_runs`：`id UUID PK`、`market_id`、`trade_date`、`scope`（`daily` / `on_demand` / `startup` / `season_close`）、`status`（`running` / `passed` / `failed`）、`summary JSONB`、`triggered_by`、`started_at`、`finished_at`。
+- `market.reconciliation_breaks`：`id BIGSERIAL`、`run_id`、`check_name`（I1–I14）、`severity`、`entity_type` / `entity_id`、`expected`、`actual`、`detail JSONB`、`status`（`open` / `resolved` / `waived`）、`resolution_type`（`projection_rebuild` / `adjustment` / `waived`）、`resolution_note`、`resolved_at`。
+- `market.admin_audit`：`id BIGSERIAL`、`market_id`、`actor_user_id`、`action`、`target_type` / `target_id`、`request_id`、`payload JSONB`（含调整前后余额 / 关联事件摘要）、`reason`、`created_at`；只追加。
+- `market.settled_events`：`event_id UUID PK`、`processed_at TIMESTAMPTZ`（清算幂等占位，可由数据库实现细节调整但语义不变）。
+
+### 5.3 关键事务与锁模式
+
+**准入冻结（条件更新 + 唯一约束）**：
+
+```sql
+UPDATE market.balances b
+SET amount = b.amount - :reserve, version = b.version + 1, updated_at = now()
+FROM market.ledger_accounts la
+WHERE la.id = b.ledger_account_id
+  AND la.account_id = :account_id AND la.asset_type = 'CNY' AND b.bucket = 'available'
+  AND b.amount >= :reserve
+RETURNING b.amount;
+-- 同事务：写 reservation、freeze ledger_tx + 分录、更新 frozen、订单、engine_commands
+```
+
+- 多账户事务按 `ledger_account_id` 升序加锁；死锁 / 序列化失败有限重试；唯一约束冲突按已处理回读：`orders(account_id, client_order_id)`、`ledger_tx(market_id, idempotency_key)`、`order_fills(trade_id, order_id)`、`settlement_tasks(event_id)`。
+
+**引擎单写者 + fencing**：
+
+```sql
+UPDATE market.shard_leases
+SET updated_at = now()
+WHERE shard_id = :shard AND leader_id = :leader AND epoch = :epoch AND expires_at > now()
+RETURNING epoch;
+-- 0 行 => 失去租约，放弃本批并退出 leader；同事务写 journal / 订单 / 成交 / 清算任务 / outbox
+```
+
+选主：`UPDATE ... SET leader_id=:me, epoch=epoch+1, expires_at=now()+interval '5 seconds' WHERE shard_id=:shard AND (expires_at < now() OR leader_id=:me) RETURNING epoch`；成功后从快照 + 日志重放再处理 pending；`SIGSTOP` 模拟僵死旧 leader 恢复后写失败。
+
+**清算幂等**：`INSERT INTO market.settled_events (event_id, processed_at) VALUES (:event_id, now()) ON CONFLICT (event_id) DO NOTHING RETURNING event_id`；返回空直接 ack；否则锁账户（升序）、校验预留、写分录、更新余额 / 持仓 / 批次 / `order_fills`、写 `ledger_tx`（`idempotency_key='settle:'||fill_id`）；失败整事务回滚重试。终态释放幂等键 `release:<order_id>:<terminal_engine_seq>`，只释放 `remaining`。
+
+**调整请求**：事务外校验管理员 / 幂等 / 对象 / 关联事件；事务内锁相关账本账户，读取 `before_balance`，校验符号 / 范围 / 复式平衡，写 `adjustment_requests`（`validated`）→ 写 `ledger_tx`（`adjustment`、`adjust:id`）+ 平衡分录 → 更新投影 → 回填 `after_balance` → 写 `admin_audit` → `applied`；无直接改余额 / 持仓 / 成交分支；投影异常走 `projections/rebuild`。首版 `approval_required=false`；未来审批只加状态不改分录结构。
+
+### 5.4 分区、归档与迁移
+
+- 日终归档（可延）：`engine_journal` / 当日订单 / 成交 / 账本快照导出 Parquet，热表保留最近 N 日；历史查询按 `market_id`。
+- 分区：大表按月或赛季分区；先 S3 量测再启用；查询路径按 `(market_id, account_id, created_at)` / `(shard_id, seq)` 建索引。
+- 连接池：`pgxpool` 按角色（API / Engine / Settler / Controller / Reconciler）独立池上限；设置 `statement_timeout`、`idle_in_transaction_session_timeout`。
+- 迁移：新 schema 版本化 SQL（`goose` / `golang-migrate`），迁移文件入库、CI 校验版本；与现有 Python `SCHEMA` 互不干扰。
+
+---
+
+## 6. API 设计
+
+### 6.1 通用约定
+
+- **路径**：`/api/v1/market`（登录用户）；`/api/v1/admin/market`（管理员）；内部接口 `/internal/market/...` 仅私网 / 内部 token。
+- **认证**：复用 `qs_session` / JWT；Go Gateway 校验签名、`ver` 与用户状态（短缓存，登出 / 改密失效）；**首版所有行情与市场数据接口强制登录**，匿名 401；未入市可看行情 / 榜单不能交易。
+- **单位**：价格 / 金额整数分；数量整数股；时间 ISO-8601（存储 UTC，展示 Asia/Shanghai）；字段说明明确单位。
+- **错误格式**：
+
+```json
+{"error": {"code": "ORDER_NOT_CANCELABLE", "message": "这张订单已成交，不能撤单", "detail": {"status": "filled"}, "request_id": "..."}}
+```
+
+- **状态码**：400 参数 / 语义；401 未登录；403 无权限；404 不存在或越权；409 冲突 / 非法状态 / 幂等冲突；422 校验；429 限频（`Retry-After`）；503 依赖不可用 / 只读保护。
+- **幂等**：下单以 `client_order_id` 为业务幂等键（每账户唯一；同键同体返回已有订单，同键异体 409 `CLIENT_ORDER_ID_CONFLICT`）；撤单 / 加入 / 调整请求用 `Idempotency-Key` 头；所有响应带 `request_id`。
+- **分页**：游标分页 `cursor` / `limit`（≤ 200），默认时间倒序；禁止无上限列表；重查询走分页 / 导出。
+- **限频**：按账户 / IP / 端点分桶（Redis Lua），下单 / 撤单 / 查询分策略；超限 429；过载保护优先撮合与清算。
+- **版本**：`/api/v1`；破坏性变更升版并保留旧版一个阶段。
+
+### 6.2 登录用户端点
+
+| 方法 | 路径 | 说明 | 鉴权 / 备注 |
+|---|---|---|---|
+| GET | `/api/v1/market/markets` | 市场 / 赛季列表（活跃 / 历史 / 归档） | 登录；含起止、状态、`season_no` |
+| GET | `/api/v1/market/markets/{id}` | 市场详情：状态、阶段、赛季剩余时间、规则摘要、标的 / 参与人数 | 登录 |
+| GET | `/api/v1/market/{id}/symbols` | 标的：最新价、涨跌、涨跌停、状态 | 登录；可缓存 |
+| POST | `/api/v1/market/{id}/accounts` | 加入当前赛季（建户 + 100 万初始资金 + 入市日） | 登录；`Idempotency-Key`；仅 `preopen` / `trading`；重复返回既有账户 |
+| GET | `/api/v1/market/{id}/me/account` | 我的账户摘要（可用 / 冻结、市值、总资产、买力、入市日、绝对 / 归一化收益） | 登录；仅本人 |
+| GET | `/api/v1/market/{id}/me/positions` | 持仓列表（数量、可卖、冻结、成本、市值、浮盈、已实现盈亏） | 登录；分页 |
+| GET | `/api/v1/market/{id}/me/orders` | 我的订单列表（状态 / 标的 / 时间过滤） | 登录；游标分页 |
+| GET | `/api/v1/market/orders/{order_id}` | 订单详情 + 事件时间线 | 登录（归属）；越权 / 不存在 404 |
+| GET | `/api/v1/market/orders/{order_id}/events` | 订单事件 | 登录（归属） |
+| POST | `/api/v1/market/{id}/orders` | 下单（限价 / 市价） | 登录；`client_order_id` 幂等；201 `queued` / `rejected` |
+| POST | `/api/v1/market/orders/{order_id}/cancel` | 撤单 | 登录（归属）；`Idempotency-Key`；终态 409 / 已撤幂等 |
+| GET | `/api/v1/market/{id}/me/trades` | 我的成交明细 | 登录；游标分页 |
+| GET | `/api/v1/market/{id}/me/ledger` | 我的资产流水（冻结、成交、费用、释放、解锁、调整） | 登录；可下钻分录摘要 |
+| GET | `/api/v1/market/{id}/me/equity` | 权益曲线 / 每日快照（绝对 / 归一化、`active_days`、`sample_sufficient`） | 登录；支持区间 |
+| GET | `/api/v1/market/me/seasons` | 跨赛季表现（赛季列表、收益、回撤、夏普、换手、策略版本） | 登录；跨历史赛季只读 |
+| POST | `/api/v1/market/{id}/me/strategy-bindings` | 绑定已回测验证日线策略 | 登录；`Idempotency-Key`；body 见 §6.3；一账户一活跃绑定 |
+| DELETE | `/api/v1/market/{id}/me/strategy-bindings/{binding_id}` | 解绑 / 暂停策略 | 登录；不影响已提交订单 |
+| GET | `/api/v1/market/{id}/leaderboard` | 排行（绝对 / 归一化收益、回撤、夏普、胜率、换手、费用） | 登录；`metric=...`；标 `active_days` / `sample_sufficient`；分页 |
+| GET | `/api/v1/market/{id}/settlement-report` | 赛季结算报告（`settled` 后只读；之前 404 / 409） | 登录；含 hash / 生成时间 / 排行快照 / 统计 / 口径版本 |
+| GET | `/api/v1/market/{id}/participants` | 参与者摘要（昵称、`human/ai`、AI 身份·风格标签） | 登录；不泄露 PII / 种子 / 私有参数 |
+| GET | `/api/v1/market/{id}/symbols/{symbol}/orderbook?depth=10` | 订单簿快照（带 `seq`、时间） | 登录；读 Redis / PG 快照 |
+| GET | `/api/v1/market/{id}/symbols/{symbol}/trades?limit=100` | 最新成交 | 登录；游标 / `seq` |
+| GET | `/api/v1/market/{id}/symbols/{symbol}/bars?interval=1m\|1d&from=&to=` | 模拟 K 线 / 分时 | 登录；区间上限 |
+| GET | `/api/v1/market/{id}/snapshot?symbols=` | 批量初始快照（状态 + 行情 + 我的账户摘要） | 登录；首屏 / 重连；未登录 401 |
+
+**策略绑定请求 body**：
+
+```json
+{
+  "strategy_id": "uuid",
+  "strategy_version": 3,
+  "backtest_run_id": "uuid",
+  "decision_time": "pre_open",
+  "params": {}
+}
+```
+
+**下单请求 / 响应示例**：
+
+```json
+{
+  "client_order_id": "20261224-0001-buy-600519",
+  "symbol": "600519",
+  "side": "buy",
+  "order_type": "limit",
+  "tif": "day",
+  "price": 150000,
+  "qty": 100
+}
+```
+
+```json
+{
+  "order_id": "019b0c7a-...",
+  "client_order_id": "20261224-0001-buy-600519",
+  "market_id": "...",
+  "symbol": "600519",
+  "side": "buy",
+  "order_type": "limit",
+  "tif": "day",
+  "price": 150000,
+  "qty": 100,
+  "filled_qty": 0,
+  "status": "queued",
+  "status_label": "已受理，排队撮合",
+  "reservation": {"cash_cents": 15003750, "security_shares": 0},
+  "created_at": "2026-12-24T02:00:00.123Z"
+}
+```
+
+> 说明：150000 分 = 1500.00 元；成交额 100 × 150000 = 15,000,000 分；佣金 `max(15,000,000×25/100000=3750, 500)=3750` 分；冻结 `15,003,750` 分。
+
+### 6.3 WebSocket 协议
+
+- 端点 `GET /api/v1/market/ws`：升级前**强制校验登录会话**（cookie 或 `Authorization` 头），匿名 401；公共行情频道同样仅登录可订阅。
+- 客户端 → 服务端：`subscribe`（`channels`: `book.{symbol}` / `trades.{symbol}` / `bars.1m.{symbol}` / `market.status` / `private.orders` / `private.account`；`last_seq`）、`unsubscribe`、`resync`、`ping`。
+- 服务端 → 客户端：每条消息带 `channel`、`seq`、`ts`、`type`（`snapshot` / `delta` / `resync_required` / `pong`）、`data`；公共频道按频道单调 `seq`；私有频道按会话账户过滤，含 `event_id`、`order_id`、`status`、`filled_qty`、`reserved` 摘要。
+- 首包 `snapshot` 带 `seq`，后续 `delta`；`seq` 断档 / 重连带 `last_seq`，超出保留窗口返回 `resync_required`，客户端重新取快照；心跳 15–30s；每连接频道 / 订阅上限；慢消费者丢弃增量并标记 `desync` 要求 resync，禁止无限缓冲。
+- 可延：SSE 只读降级；REST 下单始终是权威路径。
+
+### 6.4 管理 / 运维端点
+
+| 方法 | 路径 | 说明 | 约束 |
+|---|---|---|---|
+| POST | `/api/v1/admin/market/markets` | 创建新赛季市场（草稿） | 赛季起止（首期 8 周）、标池、真人初始资金、费用、规则、发行计划；审计 |
+| POST | `.../markets/{id}/open` | 开盘 / 进入盘前 | 幂等状态守卫；对账 / 健康检查 |
+| POST | `.../markets/{id}/pause` / `resume` | 暂停 / 恢复交易 | 命令到引擎；审计；返回生效 seq |
+| POST | `.../markets/{id}/close` | 每日收盘 / 日终 | 过期、T+1 解锁、权益快照、全量对账；幂等；赛季最后一日只进冻结流程 |
+| POST | `.../markets/{id}/settle` | 赛季冻结 / 结算 | 仅赛季结束收盘后 / `closing_freezing`；全量对账 I1–I14；生成不可变报告 + 排行榜；重复幂等返回同一 `settlement_id`；失败不置 `settled` |
+| GET | `.../markets/{id}/settlement-report` | 管理侧结算报告 / 对账 | 只读；含报告 hash、对账 run、告警摘要 |
+| POST | `.../markets/{id}/symbols/{symbol}/halt` / `resume` | 单只停牌 / 复牌 | 引擎命令 + 审计；撤单策略明确 |
+| GET / PUT | `.../markets/{id}/ai-population` | 查看 / 动态配置 AI 数量与组合 | PUT 带 `version` 乐观锁；边界生效；审计；资金 / 库存走发行事务；无写死默认值 |
+| GET | `.../markets/{id}/ai-participants` | AI 列表 / 状态 / 配置摘要 | 不向普通用户返回种子 / 敏感参数；管理员可审阅 |
+| GET | `.../markets/{id}/surveillance` | 行为监控：撤单率、单标的成交参与率、单笔 / 累计持仓、自成交尝试、异常告警 | 只读 / 过滤；数据来自 `surveillance_*` |
+| POST | `.../markets/{id}/surveillance/{account_id}/pause` | 暂停某账户 / AI 新单 | 引擎命令 + 审计；不改持仓；resume 恢复 |
+| POST | `.../markets/{id}/reconcile` | 手动触发全量对账 | 返回 `run_id`；scope 含 `season_close` |
+| GET | `/api/v1/admin/market/reconciliations/{run_id}` | 对账结果 / 差异 | 可导出；`resolution_type` 区分重建 / 调整 / 忽略 |
+| POST | `.../markets/{id}/adjustment-requests` | 发起追加式账本调整请求 | `Idempotency-Key`；对象 / 账户、金额、原因、关联事件；系统校验后同事务写平衡分录 + 前后余额 + 审计；**无直接改余额 / 持仓 / 成交接口**；首版 `approval_required=false`，保留审批扩展 |
+| GET | `.../markets/{id}/adjustment-requests` | 查询调整请求 / 结果 / 前后余额 / 审计 | 只读分页 |
+| POST | `.../markets/{id}/projections/rebuild` | 从原始分录 / 事件日志重建投影 | 记录触发人 / 原因 / 差异；不改原始流水 / 事件；重建后复对账；幂等 |
+| POST | `.../markets/{id}/snapshots` | 触发引擎快照 | 运维幂等 |
+| GET | `.../markets/{id}/engine-status` | 引擎 lease / seq / lag / 节点 | 运维只读 |
+| — | `/internal/market/...` | 策略运行器 / AI Runner / 运维内部接口 | mTLS / 私网 + 内部 token；不暴露公网 |
+
+管理员不可直接调用「改订单 / 改成交 / 改余额 / 改持仓」的内部接口；修复只能走「对账差异 → 投影重建（投影错误）或追加调整请求（经济错账）」的审计流程；资金调整保留审批扩展（`approval_required` / 审批状态），后续引入双人复核。
+
+---
+
+## 7. 容量评估与 SLO
+
+### 7.1 方法与负载模型
+
+容量由**订单事件速率**与账本 / 清算 / 扇出放大决定，而非人数。先定义负载参数和 SLO → 实测各维度饱和点 → 取最短板与安全系数 → 反推 AI 数量 / 参与人数。
+
+- `N_ai`：活跃 AI；`f`：AI 决策频率（Hz）；`p_order` / `p_cancel`：每次决策平均新单 / 撤单；`λ_ai = N_ai × f × (p_order + p_cancel)`；
+- `λ_human`：真人命令速率（开环突发 + 闭环用户）；`λ_total = λ_ai + λ_human`；
+- `r_fill`：每张主动单平均成交笔数；`λ_trade = λ_total × 主动单比例 × r_fill` → 清算任务速率；
+- `M_ws`：订阅连接 × 频道 × 推送频率；`S_journal`：日志字节 / 秒；`T_replay = 日志长度 / 回放速率`。
+
+```
+N_ai_max = min(
+  订单约束: (α × C_order − λ_human_peak) / (f × (p_order + p_cancel)),
+  成交约束: (α × C_settle − 真人成交) / (每 AI 平均成交笔数 / 秒),
+  扇出约束: 由 M_ws 实测上限反推,
+  内存 / WAL / 恢复约束: 由实测增长与 RTO 反推
+)
+```
+
+`C_order` = 端到端可持续订单命令 / 秒；`C_settle` = 可持续清算成交 / 秒；`α` = 安全系数（建议 0.6）。任何人数结论必须引用 S3 实测 `C_*`、`p_*`、环境与日期。
+
+### 7.2 基准测试矩阵
+
+**环境口径**：本地只做功能 / 进程级恢复 / 多进程测试；S3 单机基准在**一台 8C16G Linux 云服务器**完成（记录云厂商、CPU / 内存 / 磁盘 / 内核、PG 配置、镜像 / 版本、网络、日期；另做本地基准则单列）。**必须至少两组场景**：
+
+1. 共享市场独立运行（不启动 RAG 重负载）——Market Core 基准；
+2. 与现有 QuantSage API / RAG / 回测 / 任务执行同机混合运行——资源竞争与性能退化（CPU / 内存 / 网络 / DB IO）；
+3. 条件允许：服务拆分部署测试（评估隔离效果与成本）；不阻塞两组必测。
+
+| 层 | 内容 / 档位 | 观测指标 | 输出 |
+|---|---|---|---|
+| 微基准 | 订单簿 / 集合竞价 / 快照序列化；10 万 / 100 万订单，深度 5/20/50 档 | orders/s、ns/order、p50/p99、分配 | 单核上限 |
+| 准入 / 冻结 | HTTP 下单 + PG 预留；并发 16/64/256；同账户 vs 分散 | TPS、p99、锁等待、死锁率 | `C_intake`、热点拐点 |
+| 清算 | 成交清算事务；账户热点 / 均匀；1 手 vs 扫多档 | fills/s、清算延迟、DB CPU | `C_settle`、清算 lag |
+| 端到端 AI | AI 数 50/100/200/400/800；tick 0.5/1/2/5 Hz；撤单率 0/30%/70%；标的 10/30/100 | 订单 p50/p95/p99、撮合、清算 lag、资源、错误 | 饱和点与首个违反 SLO 档位 |
+| 真人闭环 | 10/25/50 并发；开盘 10× 突发 | 成功率、p99、查询延迟 | 真人参与容量 |
+| WS 扇出 | 100/500/1000 连接；1/5/10 频道；全市场 tick | 扇出延迟 p99、补齐次数、内存、带宽 | 扇出上限 |
+| 恢复 / RTO | 日志重放 + 快照；1 万 / 10 万 / 100 万命令；杀 leader | 重放耗时、首个成交时间、一致性 | 快照策略 / RTO 参数 |
+| 混合 / 长稳 | 独立 vs 混合；30–60 分钟、1h soak；可选拆分 | 两组 SLO、退化幅度、资源曲线、GC、WAL | 容量定档 / 告警阈值 |
+
+工具：Go 负载生成器（AI dry-run / HTTP / WS、开放环突发）、`oha` / `vegeta`、`pg_stat_statements` / `EXPLAIN (ANALYZE, BUFFERS)`、`pprof` / `perf`、Prometheus；脚本与原始结果放 `docs/private/Pn-n/P6-Sm/baseline/`；报告写环境、命令、版本、日期。
+
+### 7.3 SLO（S0 冻结初值，S3 实测修订）
+
+| 指标 | 初始目标 | 说明 |
+|---|---|---|
+| 下单准入 `POST /orders` p99 | ≤ 200ms | 不含等撮合；含 DB 事务与幂等 |
+| 订单被引擎处理延迟 p99 | ≤ 300–500ms | 批处理 / NATS 唤醒优化 |
+| 行情增量扇出 p99 | ≤ 500ms（目标负载） | 与 `seq` 对齐 |
+| 撤单生效 p99 | ≤ 500ms | 请求到引擎撤销（未先成交） |
+| 清算 lag p95 / p99 | ≤ 2s / ≤ 5s | 成交到账本 / 持仓可见 |
+| 错误率 | < 0.1%（目标内档位） | 不含业务拒绝 |
+| 对账差异 | 0 | 任意档位、任意故障演练后 |
+| 内存 / WAL | ≥ 20% 余量；1h 增长可预测 | 防 OOM / 写满 |
+| 应用层 RPO / RTO | 已确认写入 RPO = 0（PG 正常提交前提）；Engine leader 切换 RTO ≤ 15s（目标） | S4 级别 B 实测；写明降级容量 |
+| 数据库 RPO / RTO | 按部署级别：双机单主（无 DB HA）不承诺自动切换 / RPO 0；级别 C（第三节点 / 托管 PG HA）记录复制方式与实测 | 不得混写 |
+| 混合负载退化 | 场景 2 记录 SLO 达成、延迟 / 吞吐退化、资源占用；关键 SLO 不违反 + 余量 ≥ 20% 为人工阈值 | S3 报告对照表 |
+
+**饱和点**：阶梯升载，第一个使关键 SLO 违反或错误率超阈值的档位；安全档位取饱和点 60%（可调整但需写明理由）；业务拒绝不剔出负载模型。
+
+### 7.4 8C16G 资源预算与 AI 默认数量
+
+- 单台 8C16G 若同时跑现有 RAG + Qdrant + 回测 + 完整共享市场（尤其 CPU-only RAG；现有 RAG 读数为 Mac MPS，不可套用 Linux），资源会非常紧；开发 / 功能演示允许同机，S3 必须做独立与混合两组对照。
+- 预算估算（实测校准）：OS / Docker 0.8–1.5GB；现有 Python API 0.7–2.6GB（S6 2w 峰值 2.64GB）；RAG CPU-only 2–3GB；Qdrant 1.5–2GB；PG 2–4GB（shared_buffers 2–4GB）；Redis 0.1–0.3GB；NATS 0.1GB；Go market-core 0.3–0.8GB；AI Runner 0.2–0.5GB；Gateway / WS 0.2–0.5GB；前端 0.4–0.7GB；余量 1.5–2.5GB；总 ~11–15GB，CPU 8 核需隔离 Engine / PG / AI。
+- **AI 默认数量不提前固定**：S3 前仅按功能 / 行为实验由管理员配置可调数量，不写默认值、不宣称容量；S3 后按 `N_ai_max` 公式与实测确定推荐值，实际配置取安全档位 50%–70%，留真人突发、加标的与混合负载余量；记录配置版本 / 环境 / 日期，并受 S2 资金档 / 参与率模型约束。
+- 扩容触发：队列持续 > 1s、准入 p99 连续超 SLO、清算 lag p95 > 2s、DB CPU > 70%、内存 > 80%、恢复时间 > RTO → 先加 shard 并行度 / 拆进程 / 优化批处理；再评估服务拆分 / 扩容 / 独立市场；不默认多房间。
+
+---
+
+## 8. 技术选型与迁移
+
+| 层 | 选择 | 备选 | 理由 / 代价 |
+|---|---|---|---|
+| 市场核心 | **Go 1.25+**（单二进制多子命令 `api` / `engine` / `settler` / `ai` / `controller` / `reconciler` / `surveillance`） | Python / Rust / Java | 单写者 goroutine 低延迟、低内存、与 P5 Go / NATS 同栈；代价是账本 / 迁移 / 确定性序列化需自写与遵守 |
+| 数据库 | **PostgreSQL 18**，独立 schema `market`，版本化迁移 | 独立 PG / MySQL / NewSQL | 复用现有库运维、事务 / 行锁 / `SKIP LOCKED` / 唯一约束 / JSONB / 分区；双机单主不宣称完整 DB HA |
+| 消息 | **NATS JetStream**（P5 必要基础能力；单节点起步） | Kafka / RabbitMQ / Redis Streams | 低内存、Go 原生、持久化 / 去重 / 重放；不作订单 / 账本真源 |
+| 缓存 / 限流 | **Redis**（现有 cache + coord） | — | 限流 Lua、行情快照、会话缓存；不做资金锁；故障降级 |
+| 进程间 | **PG 命令 / 任务表 + outbox**；NATS 唤醒 / 扇出 | 直接 RPC 下单 | PG 权威顺序 / 幂等 / 恢复；多一跳轮询延迟用通知优化；S3 证明不足再评估分离日志 |
+| 金额 | **整数分 / 股 + BIGINT** | `NUMERIC(18,4)` / decimal | 无浮点误差、跨语言对拍简单；展示层格式化；费用口径经金向量的 Python 参考对齐 |
+| 引擎日志 | PG `engine_journal` + 定期 `BYTEA` 快照（确定性序列化 + schema version） | 本地 WAL / Kafka log | 与订单 / 成交 / 清算任务同事务、可审计；同步提交持久；吞吐不足 S3 再评估 |
+| 前端 | **Next.js 15 + TS + Tailwind + shadcn/ui**；K 线 Lightweight Charts、其他 ECharts | 新框架 | 复用设计系统；新增交易终端 / 排行 / 历史赛季；图表遵守 dataviz；动手前 design brief |
+| 测试 | Go `testing` + 属性测试 + testcontainers / compose（PG / NATS）+ Python 金向量 + 负载生成器 + 故障脚本 | 只做单测 | 随机并发 + 不变量；报告可复现 |
+| 可观测 | Prometheus + Grafana + 告警（复用 S8 体系）、JSON 日志；OTel 按需 | 新 APM | 先加业务指标，避免重观测 |
+| 部署 / HA | 本地开发 + 单机故障恢复 / 多进程；**2 台 8C16G 云服务器**双机 + 故障演练；完整 DB HA 可选第三节点 / 托管 PG；NATS 单节点起步 / 完整 HA 3 节点；**不用 K8s** | K8s / 云托管全套 | 按预算分级，报告写清机器数量 / 角色 / 网络 / DB 部署 / 故障场景；双机应用部署 ≠ 完整 HA |
+| 迁移 | `goose` / `golang-migrate` 版本化 SQL；与 Python `SCHEMA` 分开 | 复用 `init_schema` | 新 schema 有 CHECK / 分区 / 外键 / 多服务迁移；版本化可审查 |
+| AI 运行时 | **Go 规则引擎**（模板 + 指标 + 种子随机 + 做市） | Python / LLM | 零 LLM 成本、确定性、可重放；规则用 Go 写并可单测 |
+| 策略接入 | 复用 Python 策略沙箱 + 日线 PIT；仅允许已回测验证版本；按交易日历约定时点生成信号走统一订单流程 | 重写策略平台 / 市场进程执行用户代码 | 复用资产与安全边界；首版日频不是缺陷；不做盘中实时 SDK / 任意代码 |
+
+**P5 前置与复用**：S0 可与 P5 剩余项并行，但启动前具备 Go 基础服务、鉴权、迁移、基础可观测性、可靠事件处理；S1 可先用 PG 命令表 + 本地单机 Go 服务 + NATS 单节点跑通；不重复造两套网关 / 总线。P6 不修改既有 API 语义与配额；`public` 表除只读引用外不迁移。
+
+---
+
+## 9. 实施计划与验收（S0–S5）
+
+### 9.1 阶段与 DoD
+
+| 阶段 | 目标 / 交付 | 退出（DoD） |
+|---|---|---|
+| **S0 契约与金向量（已完成，2026-12-24）** | 本 SPEC v5.1；金向量 73 条；测试 seam / I1–I14 映射；`market/` Go / 迁移 / compose / CI / 报告模板骨架；S0 冻结项确认 | SPEC 用户确认；金向量 Python 参考断言 + Go 读取测试通过并 schema 冻结；I1–I14 均有测试映射；S0 冻结项写入 SPEC / `frozen_rules`；无现有业务行为变更 |
+| **S1 单市场正确性闭环（本地，15–20 天）** | Go market-core（账户 / 账本 / 预留 / 订单 / 订单簿 / 集合竞价 / 连续撮合 / 清算 / Controller / 基础 Reconciler / Surveillance）；`market` schema 与迁移；REST + WS 基础（全部登录）；赛季骨架；调整请求 + 投影重建 + 审计；最小前端交易终端；**本地单机故障恢复 + 多进程测试** | F1 骨架 / F2–F8 / F12 基础 / F15 最小可用；随机并发 + 1 万+ 订单 / 撤单后对账 0 差异；幂等 / 竞态 / 调整 / 投影重建 / 引擎恢复测试通过；本地进程级故障恢复与多进程记录齐全；无 LLM；lint / 单测 / 集成绿；输出 S1 验收记录 |
+| **S2 AI + 策略 + 赛季结算 + 监控（10–14 天）** | Go AI Runner（六风格 × 五身份、做市、标签、动态配置、资金 / 参与率校准 S2）；Surveillance 超限告警 / 暂停；已回测日线策略绑定 + 交易日历决策；日权益 / 绝对与归一化收益 / 榜单 / 赛季冻结 / 报告 / 排行榜 / 归档 / 新赛季 / 跨赛季分析；前端完善 | 小规模可调 AI 下多个模拟交易日 + 完整赛季快进；真人 + 策略 + AI 同场；AI 信息隔离 / 同路径风控 / 自成交 / 参与率 / 持仓 / 撤单监控测试通过；策略绑定回测校验 / 版本隔离；赛季归档 / 新赛季隔离 / 收益公式 / 样本不足标记；对账 0 差异；AI 成本 0；输出 S2 验收记录（不声称容量定档） |
+| **S3 单机 8C16G 基准与容量定档（5–8 天）** | 一台 8C16G Linux 云主机：微基准 / 准入 / 清算 / 端到端 / WS / 恢复；**独立运行 + 与现有 QuantSage 混合负载**两组；条件允许服务拆分；容量报告；AI 默认数量 / 参与人数推荐；按实测调优 | 一键脚本 + 原始结果 + 报告（环境口径、饱和点、首个违反 SLO 档位、两组对照、资源曲线、WAL / 恢复、`C_*` / `p_*`）；满负载 / 过载后对账 0 差异；用户确认容量配置与 `ai_population_config` 推荐版本 |
+| **S4 双机部署与故障演练（12–18 天）** | 两台 8C16G 云服务器：LB / VIP、API / WS 双实例、Engine leader / standby + lease / epoch、Controller 选主、PG 连接重试、outbox / 清算多实例租约、客户端重连；可选级别 C（第三节点 / 托管 PG HA、NATS 3 节点）；演练附录 B；runbook | 级别 B 矩阵通过（应用层已确认写入在 PG 正常提交下不丢不重；leader 切换 RTO 实测；对账 0 差异）；报告逐项记录机器数量 / 角色 / 网络 / DB 部署 / 故障场景 / RPO / RTO / 降级容量；级别 C 单列；**不将双机应用部署写成完整 HA** |
+| **S5 压力长稳、可观测与收口（7–10 天）** | 1h soak；8 周赛季快进；过载 / 降级 / 恢复演练（备份恢复 + 日志重建 + 投影重建）；混合负载复验；Grafana / 告警 / SLO 看板；安全 / 鉴权 / 调整审计测试；依赖扫描；文档 / 演示 / 面试材料 | NFR 指标有证据；全赛季 / 跨赛季对账 0 差异；安全测试通过；S0–S5 产物归档；用户验收并决定 tag / release |
+
+### 9.2 S0 执行清单（已完成）
+
+- [x] 契约冻结与冻结项确认：本 SPEC v5.1（十项拍板 + §12.3 S0 冻结项；用户 2026-12-24 确认）。
+- [x] 金向量生成：`backend/scripts/gen_market_golden_vectors.py` → `backend/tests/fixtures/p6_market_golden.json`（73 条，确定性 JSON；`--check` 可校验）；`backend/tests/test_p6_market_golden_vectors.py` 10 项通过；`market/internal/golden` Go 读取 / schema 测试通过。覆盖：
+  - 费用（7 条）：最低佣金、比例佣金边界（成交额 2,002,000 分 → 501 分）、印花税舍入、大额卖出、150000 分示例冻结；
+  - 涨跌停（8 条）：主板 10% / 创业板与科创板 20% / 北交所 30% / 主板 ST 10%（沿用现有实现）、四舍五入、极低价、未知板别不可上市；
+  - 订单守卫（6 条）：整手、T+1、市价按涨停价冻结、未知板别 `REJECT_SYMBOL_DISABLED`；
+  - 状态机（31 条）：全部合法转移 + 10 条代表性非法转移；
+  - 收益（9 条）：绝对收益、归一化收益、`active_days` / 10% 比例边界、active=0；
+  - 账本（5 条）：注资、买入冻结、部分成交 40 股 + 撤余（双边复式 / 费用 4200 分 / 余额守恒）、T+1 解锁、追加调整 +1000 分；
+  - AI / 策略（7 条）：五种展示名（含编号）、统一约束、自成交 `cancel_passive`；
+  - `frozen_rules`：归一化阈值、默认排行、策略验证、`pre_open`、8 周赛季、universe fail-closed、自成交策略。
+- [x] 测试 seam 清单：HTTP 准入、引擎命令处理、账本清算、调整请求 / 投影重建、对账、WS 快照、赛季结算；**I1–I14 测试映射**见 §9.2.1。测试走公开行为 / 契约，不锁死私有实现。
+- [x] 环境骨架：`market/` Go 模块（`cmd/market-core` 角色骨架 + `internal/golden`；本机 Go 1.27.4 下 `gofmt` / `go vet` / `go test` / `go build` 通过）；`market/migrations/00001_market_schema.sql`（goose 格式 baseline）；`market/docker-compose.s0.yml`（PG + Redis + NATS 单节点，`docker compose config` 通过）；`market/ci/go.yml`（CI 草案，未接入现有 workflow）；`market/docs/report-template.md` 与 `market/scripts/README.md`（S3 / S4 脚本与报告落点）。
+- [x] S0 冻结项写入 SPEC（见 §2.3 / §3.3 / §3.7 / §12.3 / 金向量 `frozen_rules`）。
+- [x] 退出：用户确认 SPEC；金向量 Python 参考测试通过且 JSON 入库；I1–I14 有测试映射；S0 清单完成；验收记录见 `docs/private/Pn-n/P6-Sm/P6-S0.md`（私有）。S0 未改任何现有业务行为。
+
+#### 9.2.1 I1–I14 → 测试 seam 映射（S0）
+
+| 不变量 | 测试 seam / 用例（S1 起落地） |
+|---|---|
+| I1 复式平衡 | `ledger` 金向量（注资 / 冻结 / 部分成交 + 撤余 / 调整）；清算服务公开入口 + PG 分录断言 |
+| I2 余额非负 / 发行户负 | `ledger` 金向量 + 准入冻结拒绝测试（余额不足不更新） |
+| I3 桶汇总 = 账本 / 持仓 | 清算后 PG 投影断言 + 对账 run（持续 / 日终） |
+| I4 持仓 = 批次之和 / 冻结 = 卖单预留 | 持仓 / 批次查询 API + 对账 run |
+| I5 冻结覆盖最大占用 | `order_guard` 金向量（冻结 / 市价上限）+ 预留对账 |
+| I6 成交累计 ≤ 数量、终态剩余 0 | `state_machine` / `ledger` 金向量 + 订单事件 API |
+| I7 每笔 fill 恰好清算一次 | 清算幂等测试（重复任务）+ 对账 run |
+| I8 日志 seq 连续、可重放 | Engine 快照 + 日志重放测试（杀进程 / 重启） |
+| I9 涨跌停 / 整手 / T+1 | `limits` / `order_guard` 金向量 + 撮合测试 |
+| I10 流水 = 分录投影、可下钻 | 资产流水 / 账本 API + 对账 run |
+| I11 订单 / 幂等键唯一 | 并发同 `client_order_id` / 撤单 / 调整幂等测试 |
+| I12 现金 / 证券总量守恒 | `ledger` 金向量 + 日终全量对账 |
+| I13 赛季关闭完整性 | 赛季冻结 / 结算 / 重试幂等 / 报告不可变测试 |
+| I14 管理员只追加调整 / 投影重建 | 调整请求 API + 投影重建 + 审计 / 越权测试 |
+
+### 9.3 依赖与时序
+
+- 不要求 P5 全部完成：P5 必要基础能力与 S0 可并行；S1 可先用 PG 命令表 + 本地单机 Go 服务；不重复造两套网关 / 总线。
+- 本地单机故障恢复 / 多进程测试（S1）先于云上双机演练（S4）；S3 单机基准在云 8C16G 上跑作为 S4 容量基线；完整 DB HA 为 S4 可选级别 C；S2 与 S3 可部分并行，但 S3 最终 AI 默认数量须等 AI 行为参数稳定。
+
+---
+
+## 10. 测试策略与闸门
+
+- **单元 / 纯函数**：费用、涨跌停、集合竞价、撮合、状态机、确定性序列化、收益公式；表格 + 边界用例。
+- **金向量对拍**：Python 现有 `CostModel` / `a_share_rules` 生成 JSON；Go 测试读取断言；新增规则先加向量再实现。
+- **属性测试**：随机合法 / 非法订单流（并发交错、撤单、部分成交、停牌、涨跌停、低现金、同价订单），每步检查 I1–I14；失败最小化落盘。
+- **集成测试**：真实 PG（testcontainers / compose）+ NATS；只通过公开 HTTP / 投影 / 账本断言；不锁私有实现细节。
+- **故障测试**：脚本化 kill / SIGSTOP / 停容器 / 断网 / 主备切换（分级）；每次记录日志位置、环境、对账与已确认响应比对。
+- **性能测试**：微基准与端到端分离；报告含命令、版本、环境、原始数据；不贴单一峰值；独立 / 混合两组必测。
+- **安全测试**：未登录访问行情拒绝、越权、同键异体、重放、竞态、注入、超长字段、限频、CORS、管理员无直接改数通道、调整请求审计、AI 接口隔离。
+- **回归门禁**：每阶段结束跑全量单测 + 不变量随机测试 + lint + 迁移校验；S1 起「对账 0 差异」为硬门禁；ruff / Go vet / golangci-lint / 依赖扫描进 CI。
+- **S0 闸门**：本 SPEC 确认 + 金向量参考通过 + seam 清单 + I1–I14 测试映射；S0 不改现有行为。
+
+---
+
+## 11. 已知边界与风险
+
+- **单机 / 双机 / 完整 HA 分级**：S3 单机 8C16G 云主机；S4 双机 8C16G 应用部署（DB 先单主，无自动仲裁）；级别 C（第三节点 / 托管 PG HA）为可选；报告必须如实记录机器数量、节点角色、网络环境、数据库部署与故障场景；**不将双机应用部署写成完整高可用**。
+- **RAG 混合负载**：现有 RAG 读数为 Mac MPS，Linux 8C16G CPU-only 更慢；开发演示可同机，S3 必测独立 + 混合两组；不声称 8C16G 可同时承载全量 QuantSage 重负载 + 大型市场 + 完整 HA。
+- **AI 规模与质量**：默认数量是容量参数不是产品需求；S2 校准资金档 / 参与率 / 撤单率，S3 定容量；高波动 AI 同规则、无特权；禁止自成交 / 虚假申报 / 对倒。
+- **收益口径公平**：中途加入者按实际入市日计算绝对收益；归一化收益为折算口径，样本不足单列；默认排行 / 阈值在 S0 冻结。
+- **策略接入**：首版仅已回测验证的日线策略 + 手工；不做盘中实时 SDK / 回调 / 任意代码；策略失败不阻塞手工 / 他人。
+- **账本 / 调整**：管理员无直接改数；投影异常重建优先；调整只追加、复式平衡、带前后余额与审计；未来双人复核仅扩展审批状态。
+- **反模式**：浮点算钱；Redis 分布式锁保余额；撮合直接改余额；旧 leader 过期仍写；只做成交幂等不做释放 / 调整幂等；日终才第一次对账；AI 特权 / 读私有数据 / 用 LLM；用固定 AI 数量或大资金撑场面；拿本地多进程 / 双机应用冒充完整 HA；为修一个错误制造第二个无法解释的错误；引入 Kafka / K8s 掩盖业务深度。
+- **赛季 / 多房间**：首版单一全局市场；`market_id` 结构保留未来独立市场能力，不实现多房间管理 / 迁移 / 房间级运营。
+
+---
+
+## 12. 实施级待细化项
+
+以下不阻塞 S0；S0 已冻结项已写入正文与金向量 `frozen_rules`，其余在对应阶段冻结并写入 SPEC：
+
+| 项 | 状态 / 建议 / 确认阶段 |
+|---|---|
+| 归一化收益样本阈值、默认排行排序、基准指数对比 | **S0 已冻结**：`active_days < 5` 或 `active_days × 10 < season_days` 为样本不足；默认按 `normalized_return` 并展示风险指标、样本不足单列；基准指数对比本期不做 |
+| 策略「已完成回测验证」判定细则与交易日历决策时点 | **S0 已冻结**：`backtest_runs` 匹配用户 / `strategy_id` / `strategy_version`，`report` 含 `metrics` + `equity_curve`，带 `task_id` 须 `done`，旧无 `task_id` 报告有效即接受；`decision_time = pre_open` |
+| 自成交防范具体处置 | **S0 已冻结**：`cancel_passive`（撤被动方剩余并释放，主动方继续） |
+| 未知板别 / 无前收标的涨跌停 | **S0 已冻结**：fail closed——创建市场时须已知板别且 `prev_close > 0`，否则 symbol disabled，订单拒 `REJECT_SYMBOL_DISABLED`；ST 幅度沿用现有实现（主板 ST 10%） |
+| 赛季起始日 / 标的池具体配置 | S0 冻结规则：首期 8 周按交易日历；起始日为配置的交易日（建议最新历史日线之后的新交易日，前收 / 预热来自历史数据）；标的池 = 创建时显式配置的 6 位代码列表；初始发行 / 流通盘创建时显式配置（正整数，缺失不允许开盘）；具体日期与标的名单在 S1 配置、S2 经济校准 |
+| AI 资金档 / 单笔 / 累计持仓 / 参与率 / 撤单率具体数值与做市义务参数 | S2 模拟实验校准并冻结版本；S3 容量校验；S0 金向量只放枚举 / 标签 / 统一约束占位 |
+| 调整请求审批扩展字段与未来双人复核流程 | 首版字段预留（`approval_required` / `approval_status` / `approved_by` / `approved_at`）；流程后续评审 |
+| 云厂商 / 实例规格 / 两台 8C16G 网络与费用；是否追加第三节点或托管 PG HA | S4 前确认 |
+| 是否开展服务拆分部署测试（市场 vs 现有 QuantSage 分机 / CPU / 内存 / DB IO 隔离） | S3 条件允许时开展，不阻塞两组必测 |
+| 前端交易终端 / 赛季报告 / 历史赛季页面信息架构与视觉设计 | S1/S2 动手前按项目规矩出 design brief |
+
+## 13. 变更记录
+
+| 日期 | 版本 | 变更 |
+|---|---|---|
+| 2026-12-24 | v5.1 | **S0 完成**：确认 S0 冻结项（归一化样本阈值 `active_days < 5` 或 `active_days×10 < season_days`；默认排行按 `normalized_return` 并展示风险指标、样本不足单列；策略回测验证判定 `metrics`+`equity_curve` / `task_id=done` / 旧记录规则、`decision_time=pre_open`；自成交 `cancel_passive`；未知板别 / 无前收 fail closed `REJECT_SYMBOL_DISABLED`；8 周赛季 / 标的池配置规则）；金向量 73 条落 `backend/tests/fixtures/p6_market_golden.json` + Python 测试 10 项 + `market/internal/golden` Go 读取测试；`market/` Go / 迁移 / compose / CI / 报告模板骨架；I1–I14 seam 映射；补 ST 主板沿用现有 10% 口径。S1 待启动。 |
+| 2026-12-24 | v5.0 | 初稿：基于 P6-Sm 规划 v1.1 与 2026-12-24 十项拍板，冻结共享市场契约（全局市场 + 按标的分片、8 周赛季与绝对 / 归一化收益、100 万初始资金、已回测日线策略 + 手工、AI 两维标签 / 统一规则 / S2 校准 / S3 定默认数量、仅登录访问、管理员只追加调整、投影重建优先、本地单机 → 两台 8C16G 双机 → 可选完整 DB HA、独立 + 混合负载基准、I1–I14、S0–S5 与 S0 清单）。S0 进行中，未改代码。 |
+
+---
+
+## 附录 A：费用与规则金向量（S0 冻结格式）
+
+**JSON 格式（草案，S0 冻结）**：
+
+```json
+{
+  "schema_version": 1,
+  "generated_by": "backend/scripts/gen_market_golden_vectors.py",
+  "source": "Python CostModel / a_share_rules (existing)",
+  "cases": [
+    {
+      "id": "fee.min_commission",
+      "group": "fee",
+      "inputs": {"side": "buy", "qty": 100, "price_cents": 1000, "notional_cents": 100000},
+      "expected": {"commission_cents": 500, "stamp_tax_cents": 0, "reserve_cents": 100500}
+    }
+  ]
+}
+```
+
+**示例（格式用；完整表由 S0 生成）**：
+
+| 场景 | 输入 | 期望（分） |
+|---|---|---|
+| 最低佣金 | 买 100 股 @ 1000 分 / 股（成交额 100,000 分） | 佣金 500；冻结 100,500 |
+| 最低佣金边界 | 买 1000 股 @ 1000 分 / 股（成交额 1,000,000 分） | 佣金 500 |
+| 比例佣金起点 | 成交额 2,002,000 分 | 佣金 `2,002,000×25/100000 = 500.5 → 501`（ROUND_HALF_UP） |
+| 比例佣金常规 | 成交额 10,000,000 分（100,000 元） | 佣金 2,500 |
+| 卖出印花税舍入 | 卖 100 股 @ 1050 分 / 股（105,000 分） | 佣金 500；印花税 `52.5 → 53`；净得 104,447 |
+| 涨停价 | 前收 1000 分主板 10% / 创业板 20% | `limit_up/down` 1100/900 与 1200/800 |
+| T+1 | D 日买入，D 日卖 | 可卖量 0，拒 `REJECT_T1`；D+1 解锁后可卖 |
+| 整手 | 买 150 股 | 拒 `REJECT_LOT` |
+| 归一化收益 | 示例：`active_days=20`, `season_days=40`, 累计 1.10 → `1.10^2−1=0.21` | 21%；`active_days<5` → `sample_sufficient=false` |
+
+> 注：S0 已生成 `backend/tests/fixtures/p6_market_golden.json`（73 条，含费用 / 涨跌停 / 整手 / T+1 / 状态机 / 账本冻结清算释放解锁调整 / 收益与样本阈值 / AI 标签与统一约束 / `frozen_rules`）；Python 参考断言与 Go `market/internal/golden` 读取测试已通过；Go 数值对拍在 S1 接入。现有 `a_share_rules` 的主板 ST 幅度当前为 10%（`_ST_MAIN_BOARD=0.10`），金向量以此为准，不按教科书 5% 实现。
+
+## 附录 B：故障演练矩阵（本地 / 双机 / 可选完整 HA 分级）
+
+> 每项记录：环境（本地 / 两台 8C16G 云主机；机器数量与节点角色）、网络环境、数据库部署方式（单主 / 主备无仲裁 / 托管 PG HA 等）、注入方式、实测 RTO / RPO、对账结果、异常与修复。级别 B（双机应用）与级别 C（完整 DB HA）分开报告。
+
+| 编号 | 注入 | 级别 / 预期 | 通过判据 |
+|---|---|---|---|
+| D1 | 本地 / 双机：引擎 leader 处理批次前 `kill -9` | 未提交命令仍 pending；lease 过期 → 新 leader / 另一节点接管 → 重放 → 处理 | 无重复成交；已确认响应不丢；应用层 RTO 记录 |
+| D2 | 引擎 leader 提交后、响应前被杀 | 命令已进日志 / 订单 / 清算任务；客户端重试幂等 | 重试返回同一订单；不重复冻结 / 成交 |
+| D3 | 旧 leader `SIGSTOP` 超过 lease 后 `SIGCONT` | 新 leader 已增 epoch；旧 leader 事务 fencing 失败退出 | 无双写 / 双撮合；日志 seq 无分叉 |
+| D4 | 清算 worker 在扣款前 / 后崩溃 | 任务重试；已处理 event_id 冲突跳过 | 账本只生效一次；对账 0 差异 |
+| D5a | 双机单主数据库故障（无 DB HA） | 写暂停；重启 / 人工按备份恢复；API 503；引擎暂停新事务 | 如实报告数据窗口与恢复时间；不宣称自动切换 / RPO 0；恢复后全量对账 |
+| D5b | 级别 C：数据库主备切换 | 同步备库提升；应用重连重试幂等 | 已确认写入 RPO = 0（同步复制前提）；对账 0 差异；记录 RTO 与机制 |
+| D6 | NATS 宕机 / 集群失去多数 | 下单 / 撮合 / 清算继续；推送中断，恢复后 outbox 补发 | 不丢事件；客户端快照补齐；不阻塞正确性 |
+| D7 | Redis 宕机 | 限流降级；行情读回退 PG / 快照 | 不超卖；正确性不受影响；有指标 |
+| D8 | Controller / 日终 / 赛季结算中途崩溃 | 新 Controller 接管；重复开盘 / 解锁 / 对账 / 结算被幂等守卫挡住 | 不重复解锁 / 过期 / 结算；最终完成；对账 0 差异 |
+| D9 | 注入投影不一致（测试数据） | 对账发现 break；市场只读 / 停牌；重建接口恢复 | 不静默继续；重建不改原始流水 / 事件；保留审计 |
+| D10 | API / WS 节点挂 & 客户端断线重连 | LB 摘除；WS 重连 + 快照 + `seq` 补齐 | 订单簿无错乱；私有订单状态不丢 |
+| D11 | 管理员尝试越权 / 直接改余额 / 改历史成交 | 无接口；只有调整请求 / 投影重建；拒绝越权并审计 | 调整请求带前后余额与关联事件；审计完整；无直接改数 |
+| D12 | 本地多进程：单独杀 API / engine / settler / controller / reconciler | 其余进程不受影响；重启恢复 / 继续 | 本地进程级恢复记录齐全；不写成多机 HA |
+| D13 | 赛季最后交易日 / 结算故障注入 | 拒绝新单、清空任务、对账失败不置 `settled`；重试 / 修复后结算一次 | 不重复生成报告 / 榜单；I13 成立；历史只读 |
+| D14 | AI 行为超限注入（参与率 / 持仓 / 撤单率 / 自成交尝试） | 引擎 / 监控拒绝、告警或暂停新单；审计 | AI 无特权；不破坏账本与市场规则 |

@@ -58,7 +58,7 @@ QuantSage/
 ├── docs/
 │   ├── PRD.md                    # 需求与验收
 │   ├── PROJECT_STRUCTURE.md      # 本文（结构导航）
-│   ├── specs/                    # 技术规格（逐阶段滚动：P1-Tn.md · P2-Mn.md · P3-En.md · P4-Sn.md）
+│   ├── specs/                    # 技术规格（逐阶段滚动：P1-Tn.md · P2-Mn.md · P3-En.md · P4-Sn.md · P6-Sm.md）
 │   ├── tutorials/                # 使用教程与示例策略教程
 │   └── images/                   # README 用截图（由 frontend/scripts/capture-*.mjs 生成）
 ├── .mcp.json.example             # MCP 客户端配置模板（本地 .mcp.json 是绝对路径，不入库）
@@ -67,6 +67,8 @@ QuantSage/
 ├── docker/alertmanager/          # S8：告警路由到宿主 alert_hook
 └── docker-compose.yml            # 默认基础设施 + observability（Langfuse）+ monitoring（S8）profile
 ```
+
+**P6-Sm 增补（S0 已完成，S1 待启动）**：`market/` 已建 S0 骨架（`cmd/market-core`、`internal/golden`、`migrations/00001_market_schema.sql`、`docker-compose.s0.yml`、`ci/go.yml`、`docs/report-template.md`、`scripts/`）；运行时撮合 / 账本 / API、前端共享市场页面（交易终端 / 排行 / 历史赛季 / 管理）与生产 compose 服务在 S1 起实现；现有 `backend/` / `frontend/` / `public` 表结构不改写。契约见 [P6-Sm SPEC](specs/P6-Sm.md)。
 
 `data/`（行情分片与事件语料）与 `.tools/`（小石 CLI/MCP）**不入 Git**——量大且可重新下载，
 取数命令见 README「数据来源与复现边界」。
