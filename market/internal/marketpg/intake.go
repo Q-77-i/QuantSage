@@ -140,6 +140,10 @@ func rejectCodeFromError(err error, fallback domain.RejectCode) (domain.RejectCo
 }
 
 func rejectOrderInTx(ctx context.Context, tx pgx.Tx, orderID string, code domain.RejectCode, reason string) error {
+	return rejectOrderWithDetailTx(ctx, tx, orderID, code, reason, nil)
+}
+
+func rejectOrderWithDetailTx(ctx context.Context, tx pgx.Tx, orderID string, code domain.RejectCode, reason string, detail map[string]any) error {
 	if _, err := tx.Exec(ctx, `
 		UPDATE market.orders
 		SET status='REJECTED', remaining_qty=0, reject_code=$2, reject_reason=$3,
@@ -148,6 +152,9 @@ func rejectOrderInTx(ctx context.Context, tx pgx.Tx, orderID string, code domain
 		return err
 	}
 	payload := map[string]any{"reject_code": string(code), "reject_reason": reason}
+	if len(detail) > 0 {
+		payload["detail"] = detail
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO market.order_events (order_id, seq, event_type, from_status, to_status, payload)
 		VALUES ($1, 1, 'RISK_REJECT', NULL, 'REJECTED', $2)`,
@@ -179,9 +186,10 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 
 	// Lock the market row in SHARE mode so phase changes serialize with intake.
 	var tradeDateText, phaseText string
+	var rulesRaw []byte
 	if err := tx.QueryRow(ctx, `
-		SELECT trade_date::text, phase FROM market.markets WHERE id=$1 FOR SHARE`,
-		uuidParam(req.MarketID)).Scan(&tradeDateText, &phaseText); err != nil {
+		SELECT trade_date::text, phase, rules FROM market.markets WHERE id=$1 FOR SHARE`,
+		uuidParam(req.MarketID)).Scan(&tradeDateText, &phaseText, &rulesRaw); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return OrderView{}, fmt.Errorf("%w: market %s", ErrNotFound, req.MarketID)
 		}
@@ -191,23 +199,34 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 	if err != nil {
 		return OrderView{}, err
 	}
-	var accountStatus string
+	var accountStatus, ownerType, riskTier string
 	if err := tx.QueryRow(ctx, `
-		SELECT status FROM market.accounts WHERE id=$1 AND market_id=$2 FOR SHARE`,
-		uuidParam(req.AccountID), uuidParam(req.MarketID)).Scan(&accountStatus); err != nil {
+		SELECT status, owner_type, risk_tier FROM market.accounts
+		WHERE id=$1 AND market_id=$2 FOR SHARE`,
+		uuidParam(req.AccountID), uuidParam(req.MarketID)).Scan(&accountStatus, &ownerType, &riskTier); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return OrderView{}, fmt.Errorf("%w: account %s", ErrNotFound, req.AccountID)
 		}
 		return OrderView{}, err
 	}
+	var aiConfigRaw []byte
+	if ownerType == "ai" {
+		err := tx.QueryRow(ctx, `
+			SELECT config FROM market.ai_participants WHERE account_id=$1 AND market_id=$2`,
+			uuidParam(req.AccountID), uuidParam(req.MarketID)).Scan(&aiConfigRaw)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return OrderView{}, err
+		}
+	}
 	// Lock symbol metadata if it exists.
 	var symbolStatus string
 	var shardID int
+	var floatShares int64
 	symbolFound := true
 	if err := tx.QueryRow(ctx, `
-		SELECT status, shard_id FROM market.market_symbols
+		SELECT status, shard_id, COALESCE(float_shares, 0)::bigint FROM market.market_symbols
 		WHERE market_id=$1 AND symbol=$2 FOR SHARE`,
-		uuidParam(req.MarketID), req.Symbol).Scan(&symbolStatus, &shardID); err != nil {
+		uuidParam(req.MarketID), req.Symbol).Scan(&symbolStatus, &shardID, &floatShares); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			symbolFound = false
 		} else {
@@ -271,8 +290,8 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 		return OrderView{}, err
 	}
 
-	reject := func(code domain.RejectCode, reason string) (OrderView, error) {
-		if err := rejectOrderInTx(ctx, tx, req.OrderID, code, reason); err != nil {
+	rejectOrder := func(code domain.RejectCode, reason string, detail map[string]any) (OrderView, error) {
+		if err := rejectOrderWithDetailTx(ctx, tx, req.OrderID, code, reason, detail); err != nil {
 			return OrderView{}, err
 		}
 		if err := tx.Commit(ctx); err != nil {
@@ -283,6 +302,12 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 			return OrderView{}, err
 		}
 		return view, nil
+	}
+	reject := func(code domain.RejectCode, reason string) (OrderView, error) {
+		return rejectOrder(code, reason, nil)
+	}
+	rejectWithDetail := func(code domain.RejectCode, reason string, detail map[string]any) (OrderView, error) {
+		return rejectOrder(code, reason, detail)
 	}
 
 	// Business validation (persisted as rejected orders).
@@ -326,6 +351,19 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 		} else {
 			reservePrice = limitDown
 		}
+	}
+	// Pre-trade hard risk limits (read-only; rejected orders never freeze or
+	// mutate the ledger / reservations).
+	limits := resolveRiskLimits(rulesRaw, ownerType, riskTier, aiConfigRaw)
+	violation, err := checkRiskLimitsTx(ctx, tx, req, tradeDateText, reservePrice, floatShares, limits)
+	if err != nil {
+		return OrderView{}, err
+	}
+	if violation != nil {
+		if err := insertRiskRejectAlertTx(ctx, tx, req.MarketID, req.AccountID, req.Symbol, req.OrderID, violation); err != nil {
+			return OrderView{}, err
+		}
+		return rejectWithDetail(domain.RejectRiskLimit, violation.Reason, violation.Detail)
 	}
 
 	if err := ensureSystemAccounts(ctx, tx, req.MarketID); err != nil {

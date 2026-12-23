@@ -76,8 +76,8 @@ func TestConcurrentMigrateStartup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migration version: %v", err)
 	}
-	if version != 4 {
-		t.Fatalf("version = %d want 4", version)
+	if version != 5 {
+		t.Fatalf("version = %d want 5", version)
 	}
 	applied, err := Migrate(ctx, pool)
 	if err != nil {

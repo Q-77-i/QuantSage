@@ -391,6 +391,15 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest []st
 		s.serve(w, r2, true, "POST /api/v1/admin/market/markets/{id}/projections/rebuild", s.handleRebuildProjections)
 		return
 	}
+	if len(sub) == 3 && sub[0] == "surveillance" && post && (sub[2] == "pause" || sub[2] == "resume") {
+		r3 := withParams(r, "id", id, "account_id", sub[1])
+		if sub[2] == "pause" {
+			s.serve(w, r3, true, "POST /api/v1/admin/market/markets/{id}/surveillance/{account_id}/pause", s.handlePauseAccount)
+		} else {
+			s.serve(w, r3, true, "POST /api/v1/admin/market/markets/{id}/surveillance/{account_id}/resume", s.handleResumeAccount)
+		}
+		return
+	}
 	if len(sub) == 3 && sub[0] == "symbols" && post && (sub[2] == "halt" || sub[2] == "resume") {
 		r3 := withParams(r, "id", id, "symbol", sub[1])
 		if sub[2] == "halt" {

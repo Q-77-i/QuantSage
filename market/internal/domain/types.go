@@ -121,6 +121,7 @@ const (
 	RejectInsufficient   RejectCode = "REJECT_INSUFFICIENT"
 	RejectInvalidState   RejectCode = "REJECT_INVALID_STATE"
 	RejectInvalidOrder   RejectCode = "REJECT_INVALID_ORDER"
+	RejectRiskLimit      RejectCode = "REJECT_RISK_LIMIT"
 )
 
 // RejectError carries a stable machine-readable reject code.

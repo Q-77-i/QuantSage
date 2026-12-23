@@ -404,6 +404,36 @@ func (s *Server) handleSurveillance(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, view)
 }
 
+type pauseAccountBody struct {
+	Reason string `json:"reason"`
+}
+
+func (s *Server) handlePauseAccount(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var body pauseAccountBody
+	if !decodeOptionalJSON(w, r, &body) {
+		return
+	}
+	res, err := s.svc.PauseAccount(r.Context(), r.PathValue("id"), r.PathValue("account_id"),
+		u.ID, requestIDFromContext(r.Context()), body.Reason)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
+func (s *Server) handleResumeAccount(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	res, err := s.svc.ResumeAccount(r.Context(), r.PathValue("id"), r.PathValue("account_id"),
+		u.ID, requestIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, res)
+}
+
 func (s *Server) handleEngineStatus(w http.ResponseWriter, r *http.Request) {
 	view, err := s.svc.EngineStatus(r.Context(), r.PathValue("id"))
 	if err != nil {

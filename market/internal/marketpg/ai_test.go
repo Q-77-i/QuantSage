@@ -292,6 +292,9 @@ func TestAIPopulationBoundaryApplyFundRetireAndSettle(t *testing.T) {
 func TestAIRunnerPlacesQuotesMatchesAndChargesFees(t *testing.T) {
 	ctx := context.Background()
 	makerCfg, _ := ai.DefaultConfig("market_maker", "steady")
+	// This test isolates quote / match / requote mechanics; the S2c day
+	// participation hard limit is exercised separately.
+	makerCfg.MaxParticipationBps = 0
 	// Start in pre_open to prove the runner skips non-tradable phases.
 	world := newAITestWorld(t, []string{"2026-12-24", "2026-12-25"},
 		[]AIPopulationTarget{{Identity: "market_maker", Style: "steady", Count: 1, Config: &makerCfg}}, "pre_open")

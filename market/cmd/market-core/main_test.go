@@ -19,22 +19,10 @@ func TestRunVersion(t *testing.T) {
 	}
 }
 
-func TestRunRoleSkeleton(t *testing.T) {
-	for _, role := range []string{"surveillance"} {
-		var out, errBuf bytes.Buffer
-		if code := run([]string{role}, &out, &errBuf); code != 0 {
-			t.Fatalf("role %s exit code = %d, want 0", role, code)
-		}
-		if !strings.Contains(out.String(), "skeleton only") {
-			t.Fatalf("role %s output = %q", role, out.String())
-		}
-	}
-}
-
 func TestRunProcessRolesRequireEnv(t *testing.T) {
 	t.Setenv("MARKET_DATABASE_URL", "")
 	t.Setenv("JWT_SECRET", "")
-	for _, role := range []string{"api", "engine", "settler", "ai", "controller", "reconciler"} {
+	for _, role := range []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance"} {
 		var out, errBuf bytes.Buffer
 		if code := run([]string{role}, &out, &errBuf); code != 2 {
 			t.Fatalf("role %s without env exit code = %d, want 2", role, code)

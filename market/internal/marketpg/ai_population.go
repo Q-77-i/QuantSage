@@ -13,7 +13,6 @@ import (
 
 	"quantsage/market/internal/ai"
 	"quantsage/market/internal/domain"
-	"quantsage/market/internal/engine"
 )
 
 // ErrAIPopulationConflict marks an optimistic-lock version mismatch on
@@ -548,53 +547,8 @@ func createAIAccountTx(ctx context.Context, tx pgx.Tx, marketID, boundaryDate, n
 // retireAITx marks an AI retired, cancelling any still-active orders while
 // leaving its ledger balances / positions untouched.
 func retireAITx(ctx context.Context, tx pgx.Tx, marketID, aiID, accountID, requestID string) error {
-	rows, err := tx.Query(ctx, `
-		SELECT id::text, shard_id, status FROM market.orders
-		WHERE market_id=$1 AND account_id=$2 AND status IN ('QUEUED','OPEN','PARTIALLY_FILLED')
-		ORDER BY id FOR UPDATE`, uuidParam(marketID), uuidParam(accountID))
-	if err != nil {
+	if _, err := cancelActiveOrdersTx(ctx, tx, marketID, accountID, "ai_retired"); err != nil {
 		return err
-	}
-	type openOrder struct {
-		id, status string
-		shardID    int
-	}
-	var open []openOrder
-	for rows.Next() {
-		var o openOrder
-		if err := rows.Scan(&o.id, &o.shardID, &o.status); err != nil {
-			rows.Close()
-			return err
-		}
-		open = append(open, o)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	for _, o := range open {
-		if _, err := tx.Exec(ctx, `
-			UPDATE market.orders SET status='PENDING_CANCEL', updated_at=now(), version=version+1
-			WHERE id=$1`, uuidParam(o.id)); err != nil {
-			return err
-		}
-		var nextSeq int
-		if err := tx.QueryRow(ctx, `
-			SELECT COALESCE(MAX(seq), 0) + 1 FROM market.order_events WHERE order_id=$1`,
-			uuidParam(o.id)).Scan(&nextSeq); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO market.order_events (order_id, seq, event_type, from_status, to_status, payload)
-			VALUES ($1, $2, 'CANCEL_REQUEST', $3, 'PENDING_CANCEL', $4)`,
-			uuidParam(o.id), nextSeq, o.status, mustJSON(map[string]any{"reason": "ai_retired"})); err != nil {
-			return err
-		}
-		if err := enqueueEngineCommandTx(ctx, tx, marketID, o.shardID, engine.Command{
-			Type: engine.CommandCancelOrder, OrderID: o.id,
-		}); err != nil {
-			return err
-		}
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE market.ai_participants SET status='retired', retired_at=now()

@@ -371,6 +371,7 @@ type SurveillanceDailyView struct {
 	Volume                 int64    `json:"volume"`
 	MaxOrderValue          int64    `json:"max_order_value"`
 	MaxPositionRatio       string   `json:"max_position_ratio"`
+	MaxSymbolPositionRatio string   `json:"max_symbol_position_ratio"`
 	MaxSymbolParticipation string   `json:"max_symbol_participation"`
 	SelfTradeAttempts      int      `json:"self_trade_attempt_count"`
 	Alerts                 []string `json:"alerts"`
@@ -1992,8 +1993,8 @@ func (s *Service) QuerySurveillance(ctx context.Context, marketID, tradeDate, ac
 	args = append(args, limit+1)
 	rows, err := s.Pool.Query(ctx, `
 		SELECT account_id::text, trade_date::text, order_count, cancel_count, cancel_rate::text, trade_count,
-		       volume, max_order_value, max_position_ratio::text, max_symbol_participation::text,
-		       self_trade_attempt_count, alerts
+		       volume, max_order_value, max_position_ratio::text, max_symbol_position_ratio::text,
+		       max_symbol_participation::text, self_trade_attempt_count, alerts
 		FROM market.surveillance_daily`+where+`
 		ORDER BY account_id, trade_date DESC LIMIT $`+strconv.Itoa(len(args)), args...)
 	if err != nil {
@@ -2003,7 +2004,7 @@ func (s *Service) QuerySurveillance(ctx context.Context, marketID, tradeDate, ac
 		var v SurveillanceDailyView
 		var alerts []byte
 		if err := rows.Scan(&v.AccountID, &v.TradeDate, &v.OrderCount, &v.CancelCount, &v.CancelRate, &v.TradeCount,
-			&v.Volume, &v.MaxOrderValue, &v.MaxPositionRatio, &v.MaxSymbolParticipation,
+			&v.Volume, &v.MaxOrderValue, &v.MaxPositionRatio, &v.MaxSymbolPositionRatio, &v.MaxSymbolParticipation,
 			&v.SelfTradeAttempts, &alerts); err != nil {
 			rows.Close()
 			return SurveillanceQueryView{}, err
