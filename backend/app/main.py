@@ -51,6 +51,7 @@ from app.api.factor import router as factor_router
 from app.api.idempotency import IdempotencyConflict
 from app.api.limits import RateLimitedError
 from app.api.market import router as market_router
+from app.api.market_internal import router as market_internal_router
 from app.api.optimize import router as optimize_router
 from app.api.paper import router as paper_router
 from app.api.reports import router as reports_router
@@ -364,6 +365,7 @@ for router in (
     backtest_router,
     data_router,
     market_router,
+    market_internal_router,
     events_router,
     watchlist_router,
     strategies_router,

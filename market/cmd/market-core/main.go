@@ -1,8 +1,8 @@
 // Command market-core is the P6-Sm market service entrypoint.
 //
 // Local single-machine multi-process roles: api, engine, settler, controller,
-// reconciler (S1e), ai (S2b) and surveillance (S2c). Each role is an
-// independent OS process sharing PostgreSQL; this is local multi-process
+// reconciler (S1e), ai (S2b), surveillance (S2c) and strategy (S2d). Each role
+// is an independent OS process sharing PostgreSQL; this is local multi-process
 // operation, not multi-machine HA.
 package main
 
@@ -18,13 +18,13 @@ import (
 	"quantsage/market/internal/roleproc"
 )
 
-const version = "0.3.0-s2c"
+const version = "0.4.0-s2d"
 
-var roles = []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance"}
+var roles = []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance", "strategy"}
 
 var processRoles = map[string]bool{
 	"api": true, "engine": true, "settler": true, "ai": true, "controller": true, "reconciler": true,
-	"surveillance": true,
+	"surveillance": true, "strategy": true,
 }
 
 func run(args []string, stdout, stderr io.Writer) int {

@@ -99,7 +99,9 @@ func mustJSON(v any) []byte {
 }
 
 func requestFingerprint(req SubmitOrderRequest) string {
-	raw := fmt.Sprintf("%s|%s|%s|%s|%d|%d", req.Symbol, req.Side, req.OrderType, req.TIF, req.PriceCents, req.Qty)
+	raw := fmt.Sprintf("%s|%s|%s|%s|%d|%d|%s|%d|%s",
+		req.Symbol, req.Side, req.OrderType, req.TIF, req.PriceCents, req.Qty,
+		req.StrategyID, req.StrategyVersion, req.BacktestRunID)
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }

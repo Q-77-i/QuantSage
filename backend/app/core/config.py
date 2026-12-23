@@ -230,6 +230,9 @@ class Settings(BaseSettings):
     # 提到 1024MB：看门狗的职责是可用性（拦住失控增长），1GB 仍是有界的。
     strategy_memory_mb: int = 1024
     strategy_output_bytes: int = 2_000_000  # 报告 JSON 上限（1,636 根 bar 的报告约 0.2MB）
+    # P6-Sm S2d：Go market-core strategy 角色调用 /internal/market/strategy-decision 的内部 token；
+    # 非空时要求 X-Internal-Token 匹配，为空时只允许回环 / testclient（与 RAG 服务同口径）
+    market_internal_token: SecretStr = SecretStr("")
 
     # ── 模型（T3 使用）──
     deepseek_api_key: SecretStr = SecretStr("")

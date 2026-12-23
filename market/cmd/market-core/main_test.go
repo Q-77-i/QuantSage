@@ -22,7 +22,7 @@ func TestRunVersion(t *testing.T) {
 func TestRunProcessRolesRequireEnv(t *testing.T) {
 	t.Setenv("MARKET_DATABASE_URL", "")
 	t.Setenv("JWT_SECRET", "")
-	for _, role := range []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance"} {
+	for _, role := range []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance", "strategy"} {
 		var out, errBuf bytes.Buffer
 		if code := run([]string{role}, &out, &errBuf); code != 2 {
 			t.Fatalf("role %s without env exit code = %d, want 2", role, code)

@@ -26,7 +26,7 @@ import signal
 import sys
 import tempfile
 import time
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -329,6 +329,50 @@ def run_user_strategy_sync(
     )
 
 
+async def run_user_signals(
+    source: str,
+    *,
+    symbol: str,
+    bars: Sequence[dict[str, Any]],
+    params: Mapping[str, Any],
+    account: Mapping[str, Any],
+    strategy_name: str | None = None,
+    limits: SandboxLimits | None = None,
+) -> dict[str, Any]:
+    """P6-Sm S2d：把用户策略放进沙箱子进程，对一串日线顺序调用 on_bar，只回最后一根的信号。
+
+    与回测共用 `_run_worker` / 隔离 / 三层配额 / 信封解析；不接触行情库（bar 由调用方按 PIT
+    口径装配好）。`bars` 需已转换为「元」浮点与 ISO 日期字符串。
+    """
+    limits = limits or default_limits()
+    resolved_data_dir = get_settings().data_dir.resolve()
+    payload = json.dumps(
+        {
+            "kind": "signals",
+            "source": source,
+            "name": strategy_name or "",
+            "symbol": symbol,
+            "params": dict(params),
+            "bars": [dict(b) for b in bars],
+            "account": {
+                "cash_available_cents": int(account.get("cash_available_cents", 0)),
+                "equity_cents": int(account.get("equity_cents", 0)),
+                "position_shares": int(account.get("position_shares", 0)),
+                "avg_cost_cents": int(account.get("avg_cost_cents", 0)),
+            },
+            "limits": {
+                "wall_seconds": limits.wall_seconds,
+                "cpu_seconds": limits.cpu_seconds,
+                "memory_mb": limits.memory_mb,
+                "output_bytes": limits.output_bytes,
+                "stderr_bytes": limits.stderr_bytes,
+            },
+        }
+    ).encode("utf-8")
+    envelope, _, _ = await _run_worker(payload, limits, data_dir=resolved_data_dir)
+    return envelope
+
+
 async def run_user_paper(
     source: str,
     *,
@@ -381,6 +425,7 @@ __all__ = [
     "config_to_payload",
     "default_limits",
     "run_user_paper",
+    "run_user_signals",
     "run_user_strategy",
     "run_user_strategy_sync",
 ]

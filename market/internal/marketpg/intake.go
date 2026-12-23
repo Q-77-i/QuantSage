@@ -14,17 +14,20 @@ import (
 )
 
 type SubmitOrderRequest struct {
-	MarketID      string
-	AccountID     string
-	ClientOrderID string
-	Symbol        string
-	Side          domain.Side
-	OrderType     domain.OrderType
-	TIF           domain.TIF
-	PriceCents    int64
-	Qty           int64
-	OrderID       string
-	Origin        string
+	MarketID        string
+	AccountID       string
+	ClientOrderID   string
+	Symbol          string
+	Side            domain.Side
+	OrderType       domain.OrderType
+	TIF             domain.TIF
+	PriceCents      int64
+	Qty             int64
+	OrderID         string
+	Origin          string
+	StrategyID      string
+	StrategyVersion int
+	BacktestRunID   string
 }
 
 type OrderView struct {
@@ -116,6 +119,19 @@ func validateSubmitStructure(req *SubmitOrderRequest) error {
 	case "manual", "strategy", "ai", "admin":
 	default:
 		return fmt.Errorf("%w: invalid origin %q", ErrInvalidRequest, req.Origin)
+	}
+	if req.Origin == "strategy" {
+		if _, err := UUIDString(req.StrategyID); err != nil {
+			return fmt.Errorf("%w: strategy origin requires a valid strategy_id", ErrInvalidRequest)
+		}
+		if req.StrategyVersion <= 0 {
+			return fmt.Errorf("%w: strategy origin requires positive strategy_version", ErrInvalidRequest)
+		}
+		if _, err := UUIDString(req.BacktestRunID); err != nil {
+			return fmt.Errorf("%w: strategy origin requires a valid backtest_run_id", ErrInvalidRequest)
+		}
+	} else if req.StrategyID != "" || req.StrategyVersion != 0 || req.BacktestRunID != "" {
+		return fmt.Errorf("%w: strategy fields are only allowed for strategy origin", ErrInvalidRequest)
 	}
 	o := domain.Order{
 		ID: req.OrderID, AccountID: req.AccountID, Symbol: req.Symbol,
@@ -253,16 +269,24 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 	// concurrent request with the same (account_id, client_order_id) blocks on
 	// the unique index and then observes this row after commit.
 	var insertedID string
+	var strategyIDArg, strategyVersionArg, backtestRunIDArg any
+	if req.Origin == "strategy" {
+		strategyIDArg = uuidParam(req.StrategyID)
+		strategyVersionArg = req.StrategyVersion
+		backtestRunIDArg = uuidParam(req.BacktestRunID)
+	}
 	err = tx.QueryRow(ctx, `
 		INSERT INTO market.orders (
 			id, market_id, account_id, client_order_id, request_fingerprint, symbol, shard_id,
-			trade_date, side, order_type, tif, price, qty, remaining_qty, status, origin
-		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, 'QUEUED', $14)
+			trade_date, side, order_type, tif, price, qty, remaining_qty, status, origin,
+			strategy_id, strategy_version, backtest_run_id
+		) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13, 'QUEUED', $14, $15, $16, $17)
 		ON CONFLICT (account_id, client_order_id) DO NOTHING
 		RETURNING id::text`,
 		uuidParam(req.OrderID), uuidParam(req.MarketID), uuidParam(req.AccountID), req.ClientOrderID,
 		fingerprint, req.Symbol, shardID, pgtype.Date{Time: tradeDate, Valid: true},
-		string(req.Side), string(req.OrderType), string(req.TIF), nullablePrice(req), req.Qty, req.Origin).
+		string(req.Side), string(req.OrderType), string(req.TIF), nullablePrice(req), req.Qty, req.Origin,
+		strategyIDArg, strategyVersionArg, backtestRunIDArg).
 		Scan(&insertedID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		// Existing order for this idempotency key: return same-body replay or conflict.

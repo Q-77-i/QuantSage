@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any
 
 from app.backtest.report import build_report
-from app.backtest.types import BacktestError
+from app.backtest.types import BacktestError, Bar, BarContext, Position
 from app.paper import PaperError
 from app.paper.replay import replay
 from app.paper.store import (
@@ -210,6 +210,81 @@ def _execute_paper(payload: dict[str, Any]) -> dict[str, Any]:
         return _rejected(f"策略执行时发生 {type(exc).__name__}: {exc}")
 
 
+def _execute_signals(payload: dict[str, Any]) -> dict[str, Any]:
+    """P6-Sm S2d：日线序列上的策略信号（只回最后一根 bar 的 Signal 列表）。"""
+    source = payload["source"]
+    name = str(payload.get("name") or USER_STRATEGY)
+    try:
+        meta = parse_meta(source)
+        params = validate_params(meta.params, payload.get("params") or {})
+        strategy = load_strategy(source, name=name, params=params)
+        errors = strategy.check_values(params)
+        if errors:
+            return _rejected("；".join(errors))
+        raw_bars = payload.get("bars") or []
+        if not raw_bars:
+            return {"ok": False, "error": {"kind": "no_data", "message": "没有可用的日线数据"}}
+        account = payload.get("account") or {}
+        position = Position(
+            shares=int(account.get("position_shares", 0)),
+            entry_price=float(account.get("avg_cost_cents", 0)) / 100.0,
+        )
+        cash = float(account.get("cash_available_cents", 0)) / 100.0
+        equity = float(account.get("equity_cents", 0)) / 100.0
+        symbol = str(payload.get("symbol") or "")
+        bars = [
+            Bar(
+                symbol=symbol,
+                trade_date=date.fromisoformat(str(b["trade_date"])),
+                open=float(b["open"]),
+                high=float(b["high"]),
+                low=float(b["low"]),
+                close=float(b["close"]),
+                volume=float(b.get("volume", 0.0)),
+                is_suspended=bool(b.get("is_suspended", False)),
+            )
+            for b in raw_bars
+        ]
+        last_signals = []
+        for index, bar in enumerate(bars):
+            ctx = BarContext(
+                bar=bar,
+                index=index,
+                history=tuple(bars[: index + 1]),
+                position=position,
+                cash=cash,
+                equity=equity,
+                events=(),
+                new_events=(),
+            )
+            last_signals = list(strategy.on_bar(ctx))
+        signals = [
+            {"side": signal.side.value, "reason": signal.reason, "event_id": signal.event_id}
+            for signal in last_signals
+        ]
+        return {
+            "ok": True,
+            "signals": signals,
+            "bars": len(bars),
+            "last_bar_date": bars[-1].trade_date.isoformat(),
+        }
+    except StrategyRejected as exc:
+        return _rejected(str(exc), line=exc.line)
+    except CpuLimitReached:
+        seconds = int((payload.get("limits") or {}).get("cpu_seconds") or 0)
+        return {
+            "ok": False,
+            "error": {"kind": "cpu", "message": f"策略 CPU 时间超过 {seconds}s 上限，已终止"},
+        }
+    except MemoryError:
+        return {"ok": False, "error": {"kind": "memory", "message": "策略内存不足（MemoryError）"}}
+    except BacktestError as exc:
+        return {"ok": False, "error": {"kind": "backtest", "message": str(exc)}}
+    except BaseException as exc:  # noqa: BLE001 - 含 SystemExit / KeyboardInterrupt
+        print(format_traceback(exc), file=sys.stderr)
+        return _rejected(f"策略执行时发生 {type(exc).__name__}: {exc}")
+
+
 def main() -> int:
     try:
         payload = json.loads(sys.stdin.read())
@@ -221,7 +296,13 @@ def main() -> int:
     sys.stdout = sys.stderr  # 用户的 print 默认走 stderr，协议通道留给信封
     try:
         install_limits(SandboxLimits(**payload["limits"]))
-        envelope = _execute_paper(payload) if payload.get("kind") == "paper" else _execute(payload)
+        kind = payload.get("kind")
+        if kind == "paper":
+            envelope = _execute_paper(payload)
+        elif kind == "signals":
+            envelope = _execute_signals(payload)
+        else:
+            envelope = _execute(payload)
     finally:
         sys.stdout = real_stdout
 
