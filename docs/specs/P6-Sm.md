@@ -1,8 +1,8 @@
 # QuantSage SPEC · P6-Sm（多人机共享模拟金融市场）
 
-> 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.23）→ 本文（技术规格）→ 代码
+> 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.24）→ 本文（技术规格）→ 代码
 >
-> 版本 **v5.1** ｜ 2026-12-24 ｜ 状态：**S0 已完成**——契约与 S0 冻结项已确认；金向量（73 条，Python 参考 → JSON）、测试 seam 清单、Go / 迁移 / compose / CI / 报告模板骨架已交付；S1 待启动。
+> 版本 **v5.2** ｜ 2026-12-24 ｜ 状态：**S0 已完成；S1 进行中（S1a 领域内核已完成）**——S1b 撮合内核 / 确定性引擎起待做；S1c–S1e 待做。
 >
 > 本文覆盖 PRD §2.5 的 P6-Sm S0–S5。**前置**：不要求 P5 全部完成，但 S0/S1 启动前须具备 P5 必要基础能力：Go 基础服务、鉴权（复用 `public.users` / JWT / 角色）、`market` schema 版本化迁移、基础可观测性（Prometheus 指标 / JSON 日志 / request_id / 健康检查）、可靠事件处理（outbox / 重试 / 幂等；NATS JetStream 可先单节点）。P6 不重复造两套网关 / 总线。
 >
@@ -777,6 +777,18 @@ N_ai_max = min(
 | **S4 双机部署与故障演练（12–18 天）** | 两台 8C16G 云服务器：LB / VIP、API / WS 双实例、Engine leader / standby + lease / epoch、Controller 选主、PG 连接重试、outbox / 清算多实例租约、客户端重连；可选级别 C（第三节点 / 托管 PG HA、NATS 3 节点）；演练附录 B；runbook | 级别 B 矩阵通过（应用层已确认写入在 PG 正常提交下不丢不重；leader 切换 RTO 实测；对账 0 差异）；报告逐项记录机器数量 / 角色 / 网络 / DB 部署 / 故障场景 / RPO / RTO / 降级容量；级别 C 单列；**不将双机应用部署写成完整 HA** |
 | **S5 压力长稳、可观测与收口（7–10 天）** | 1h soak；8 周赛季快进；过载 / 降级 / 恢复演练（备份恢复 + 日志重建 + 投影重建）；混合负载复验；Grafana / 告警 / SLO 看板；安全 / 鉴权 / 调整审计测试；依赖扫描；文档 / 演示 / 面试材料 | NFR 指标有证据；全赛季 / 跨赛季对账 0 差异；安全测试通过；S0–S5 产物归档；用户验收并决定 tag / release |
 
+#### 9.1.1 S1 切片进展（2026-12-24）
+
+| 切片 | 内容 | 状态 | 证据 |
+|---|---|---|---|
+| S1a | 领域内核与金向量对拍：`market/internal/domain`（费用 / 涨跌停 / 整手 / T+1 / 状态机 / 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / T+1 解锁 / 追加调整） | ✅ 完成 | 73 条 S0 金向量 Go 对拍通过；账本 / 幂等 / T+1 / FIFO / 调整回滚 / 1000 步随机操作不变量测试通过；`gofmt` / `go vet` / `go test` / `go build` 绿 |
+| S1b | 撮合内核与确定性引擎（连续订单簿 / 集合竞价 / `cancel_passive` / 市价 IOC / 日志快照 / 1 万+ 随机不变量） | ⏳ 待做 | — |
+| S1c | PG `market` schema 完整迁移 / 准入事务 / 引擎命令队列 journal lease / 清算 worker / Reconciler I1–I14 / 调整请求 / 投影重建 / 审计 | ⏳ 待做 | — |
+| S1d | REST + 登录鉴权 + WS 基础 + 赛季骨架 + 管理端点 | ⏳ 待做 | — |
+| S1e | 最小前端交易终端 + 本地单机故障恢复 + 多进程测试 + S1 验收 | ⏳ 待做 | — |
+
+详见私有执行计划 `docs/private/Pn-n/P6-Sm/P6-S1.md`。
+
 ### 9.2 S0 执行清单（已完成）
 
 - [x] 契约冻结与冻结项确认：本 SPEC v5.1（十项拍板 + §12.3 S0 冻结项；用户 2026-12-24 确认）。
@@ -868,6 +880,7 @@ N_ai_max = min(
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-24 | v5.2 | **S1a 完成（S1 进行中）**：新增 `market/internal/domain` 纯 Go 领域内核（费用 / 涨跌停 / 整手 / T+1 / 状态机 / 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / T+1 解锁 / 追加调整）；Go 读取金向量对 73 条 S0 用例全部通过；新增账本幂等 / 原子失败 / T+1 / FIFO / 调整回滚 / 1000 步随机不变量测试；契约数值无变更。S1b（订单簿 / 集合竞价 / 确定性引擎）起待做。 |
 | 2026-12-24 | v5.1 | **S0 完成**：确认 S0 冻结项（归一化样本阈值 `active_days < 5` 或 `active_days×10 < season_days`；默认排行按 `normalized_return` 并展示风险指标、样本不足单列；策略回测验证判定 `metrics`+`equity_curve` / `task_id=done` / 旧记录规则、`decision_time=pre_open`；自成交 `cancel_passive`；未知板别 / 无前收 fail closed `REJECT_SYMBOL_DISABLED`；8 周赛季 / 标的池配置规则）；金向量 73 条落 `backend/tests/fixtures/p6_market_golden.json` + Python 测试 10 项 + `market/internal/golden` Go 读取测试；`market/` Go / 迁移 / compose / CI / 报告模板骨架；I1–I14 seam 映射；补 ST 主板沿用现有 10% 口径。S1 待启动。 |
 | 2026-12-24 | v5.0 | 初稿：基于 P6-Sm 规划 v1.1 与 2026-12-24 十项拍板，冻结共享市场契约（全局市场 + 按标的分片、8 周赛季与绝对 / 归一化收益、100 万初始资金、已回测日线策略 + 手工、AI 两维标签 / 统一规则 / S2 校准 / S3 定默认数量、仅登录访问、管理员只追加调整、投影重建优先、本地单机 → 两台 8C16G 双机 → 可选完整 DB HA、独立 + 混合负载基准、I1–I14、S0–S5 与 S0 清单）。S0 进行中，未改代码。 |
 

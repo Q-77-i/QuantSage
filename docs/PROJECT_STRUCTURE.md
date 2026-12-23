@@ -68,7 +68,7 @@ QuantSage/
 └── docker-compose.yml            # 默认基础设施 + observability（Langfuse）+ monitoring（S8）profile
 ```
 
-**P6-Sm 增补（S0 已完成，S1 待启动）**：`market/` 已建 S0 骨架（`cmd/market-core`、`internal/golden`、`migrations/00001_market_schema.sql`、`docker-compose.s0.yml`、`ci/go.yml`、`docs/report-template.md`、`scripts/`）；运行时撮合 / 账本 / API、前端共享市场页面（交易终端 / 排行 / 历史赛季 / 管理）与生产 compose 服务在 S1 起实现；现有 `backend/` / `frontend/` / `public` 表结构不改写。契约见 [P6-Sm SPEC](specs/P6-Sm.md)。
+**P6-Sm 增补（S0 完成；S1 进行中：S1a 领域内核已落地）**：`market/` 已建 S0 骨架与 `internal/domain` 纯 Go 领域内核（规则 / 状态机 / 收益 / 复式账本 / 预留 / FIFO 结算 / 调整；73 条 S0 金向量 Go 对拍通过）；订单簿 / 集合竞价 / 确定性引擎、PG 持久化、API / WS、前端共享市场页面（交易终端 / 排行 / 历史赛季 / 管理）与生产 compose 服务在 S1b 起实现；现有 `backend/` / `frontend/` / `public` 表结构不改写。契约见 [P6-Sm SPEC](specs/P6-Sm.md)。
 
 `data/`（行情分片与事件语料）与 `.tools/`（小石 CLI/MCP）**不入 Git**——量大且可重新下载，
 取数命令见 README「数据来源与复现边界」。
