@@ -115,6 +115,44 @@ func ComputeFees(side Side, qty, priceCents int64) (Fees, error) {
 	return Fees{GrossCents: gross, CommissionCents: commission, StampTaxCents: stamp}, nil
 }
 
+// orderFeesForGross computes the order-level cumulative fees for a given
+// cumulative filled notional (SPEC v5.3: minimum commission applies once per
+// order; stamp tax is assessed on cumulative sell notional).
+func orderFeesForGross(side Side, grossCents int64) (Fees, error) {
+	if !side.Valid() {
+		return Fees{}, fmt.Errorf("invalid side %q", side)
+	}
+	if grossCents < 0 {
+		return Fees{}, fmt.Errorf("gross must be non-negative: %d", grossCents)
+	}
+	if grossCents == 0 {
+		return Fees{}, nil
+	}
+	commissionNum, err := checkedMul(grossCents, commissionRateNum)
+	if err != nil {
+		return Fees{}, err
+	}
+	commission, err := roundHalfUp(commissionNum, commissionRateDen)
+	if err != nil {
+		return Fees{}, err
+	}
+	if commission < commissionMinCents {
+		commission = commissionMinCents
+	}
+	var stamp int64
+	if side == SideSell {
+		stampNum, err := checkedMul(grossCents, stampTaxRateNum)
+		if err != nil {
+			return Fees{}, err
+		}
+		stamp, err = roundHalfUp(stampNum, stampTaxRateDen)
+		if err != nil {
+			return Fees{}, err
+		}
+	}
+	return Fees{GrossCents: grossCents, CommissionCents: commission, StampTaxCents: stamp}, nil
+}
+
 // BuyReserveCents returns the cash reserve for a buy at the given limit (or
 // market-order cap) price.
 func BuyReserveCents(qty, priceCents int64) (int64, error) {
@@ -126,9 +164,15 @@ func BuyReserveCents(qty, priceCents int64) (int64, error) {
 }
 
 // SellFeeCashReserveCents returns the extra cash to freeze when fees could
-// exceed a sell order's worst-case proceeds at its limit price.
+// exceed a sell order's worst-case proceeds. Under order-level cumulative fees
+// (SPEC v5.3) the largest shortfall occurs on the smallest possible fill
+// (one lot, or the whole order if smaller) at the limit price.
 func SellFeeCashReserveCents(qty, priceCents int64) (int64, error) {
-	fees, err := ComputeFees(SideSell, qty, priceCents)
+	prefixQty := qty
+	if prefixQty > LotSize {
+		prefixQty = LotSize
+	}
+	fees, err := ComputeFees(SideSell, prefixQty, priceCents)
 	if err != nil {
 		return 0, err
 	}

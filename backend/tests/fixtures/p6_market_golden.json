@@ -840,6 +840,18 @@
     },
     {
       "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.ACCEPT_IOC_CANCEL",
+      "inputs": {
+        "event": "ACCEPT_IOC_CANCEL",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
         "to": "PENDING_CANCEL",
         "valid": true
       },
@@ -900,6 +912,30 @@
     },
     {
       "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.OPEN.SELF_TRADE_CANCEL",
+      "inputs": {
+        "event": "SELF_TRADE_CANCEL",
+        "from": "OPEN"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.ACCEPT_IOC_CANCEL",
+      "inputs": {
+        "event": "ACCEPT_IOC_CANCEL",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
         "to": "PENDING_CANCEL",
         "valid": true
       },
@@ -955,6 +991,18 @@
       "id": "state_machine.valid.PARTIALLY_FILLED.PARTIAL_FILL",
       "inputs": {
         "event": "PARTIAL_FILL",
+        "from": "PARTIALLY_FILLED"
+      }
+    },
+    {
+      "expected": {
+        "to": "CANCELLED",
+        "valid": true
+      },
+      "group": "state_machine",
+      "id": "state_machine.valid.PARTIALLY_FILLED.SELF_TRADE_CANCEL",
+      "inputs": {
+        "event": "SELF_TRADE_CANCEL",
         "from": "PARTIALLY_FILLED"
       }
     },
@@ -1132,5 +1180,5 @@
   },
   "generated_by": "backend/scripts/gen_market_golden_vectors.py",
   "schema_version": 1,
-  "source": "P6-Sm SPEC v5.1; existing CostModel / a_share_rules; S0 frozen rules"
+  "source": "P6-Sm SPEC v5.3; existing CostModel / a_share_rules; S0 frozen rules"
 }

@@ -105,6 +105,7 @@ const (
 	EventCancelExecute   OrderEvent = "CANCEL_EXECUTE"
 	EventExpire          OrderEvent = "EXPIRE"
 	EventHaltCancel      OrderEvent = "HALT_CANCEL"
+	EventSelfTradeCancel OrderEvent = "SELF_TRADE_CANCEL"
 )
 
 type RejectCode string

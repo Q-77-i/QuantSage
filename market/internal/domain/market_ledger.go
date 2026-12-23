@@ -63,18 +63,21 @@ type TradeFill struct {
 }
 
 // SettleResult exposes the double-entry amounts for projections, events and tests.
+// Commission and stamp-tax amounts are the incremental share of the order-level
+// cumulative fee allocated to this fill.
 type SettleResult struct {
-	TradeID          string
-	PriceCents       int64
-	Qty              int64
-	BuyerCashDebit   int64
-	SellerCashCredit int64
-	BuyerCommission  int64
-	SellerCommission int64
-	StampTaxCents    int64
-	FeeIncomeCents   int64
-	BuyerLotID       string
-	RealizedPnLCents int64
+	TradeID                   string
+	PriceCents                int64
+	Qty                       int64
+	BuyerCashDebit            int64
+	SellerCashCredit          int64
+	BuyerCommission           int64
+	SellerCommission          int64
+	StampTaxCents             int64
+	FeeIncomeCents            int64
+	SellerFeeReserveUsedCents int64
+	BuyerLotID                string
+	RealizedPnLCents          int64
 }
 
 // BalanceSnapshot is a copy of an account's bucket balances.
@@ -363,19 +366,23 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 	if buyRes.Side != SideBuy || sellRes.Side != SideSell || buyRes.Symbol != trade.Symbol || sellRes.Symbol != trade.Symbol {
 		return nil, reject(RejectInvalidState, "reservation side/symbol mismatch")
 	}
-	buyFees, err := ComputeFees(SideBuy, trade.Qty, trade.PriceCents)
+	gross, err := checkedMul(trade.Qty, trade.PriceCents)
 	if err != nil {
 		return nil, err
 	}
-	sellFees, err := ComputeFees(SideSell, trade.Qty, trade.PriceCents)
+	buyNext, buyFees, err := nextOrderFeeState(SideBuy, l.orderFees[trade.BuyOrderID].value(), gross)
 	if err != nil {
 		return nil, err
 	}
-	buyerDebit, err := checkedAdd(buyFees.GrossCents, buyFees.CommissionCents, buyFees.StampTaxCents)
+	sellNext, sellFees, err := nextOrderFeeState(SideSell, l.orderFees[trade.SellOrderID].value(), gross)
 	if err != nil {
 		return nil, err
 	}
-	sellerCredit, err := checkedAdd(sellFees.GrossCents, -sellFees.CommissionCents, -sellFees.StampTaxCents)
+	buyerDebit, err := checkedAdd(gross, buyFees.CommissionCents, buyFees.StampTaxCents)
+	if err != nil {
+		return nil, err
+	}
+	sellerCredit, err := checkedAdd(gross, -sellFees.CommissionCents, -sellFees.StampTaxCents)
 	if err != nil {
 		return nil, err
 	}
@@ -393,17 +400,41 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 	if trade.Qty > sellRes.SecurityRemaining {
 		return nil, reject(RejectInsufficient, "sell reservation shares are insufficient for fill")
 	}
+	sellerDeficit := int64(0)
+	if sellerCredit < 0 {
+		sellerDeficit = -sellerCredit
+	}
+	if sellerDeficit > sellRes.CashRemaining {
+		return nil, reject(RejectInsufficient, "sell reservation fee cash is insufficient for fill")
+	}
 	buyerLotID := trade.TradeID + ":buy:" + trade.BuyerAccountID
 	if _, exists := l.lots[buyerLotID]; exists {
 		return nil, fmt.Errorf("buyer lot %s already exists", buyerLotID)
 	}
-	entries := []Entry{
-		{LedgerAccountID: CashAccountID(trade.BuyerAccountID), Bucket: BucketFrozen, Delta: -buyerDebit},
-		{LedgerAccountID: CashAccountID(trade.SellerAccountID), Bucket: BucketAvailable, Delta: sellerCredit},
-		{LedgerAccountID: FeeIncomeAccountID, Bucket: BucketAvailable, Delta: feeIncome},
-		{LedgerAccountID: SecurityAccountID(trade.SellerAccountID, trade.Symbol), Bucket: BucketFrozen, Delta: -trade.Qty},
-		{LedgerAccountID: SecurityAccountID(trade.BuyerAccountID, trade.Symbol), Bucket: BucketLocked, Delta: trade.Qty},
+	entries := make([]Entry, 0, 7)
+	entries = append(entries,
+		Entry{LedgerAccountID: CashAccountID(trade.BuyerAccountID), Bucket: BucketFrozen, Delta: -buyerDebit},
+	)
+	if sellerCredit >= 0 {
+		if sellerCredit > 0 {
+			entries = append(entries,
+				Entry{LedgerAccountID: CashAccountID(trade.SellerAccountID), Bucket: BucketAvailable, Delta: sellerCredit},
+			)
+		}
+	} else {
+		entries = append(entries,
+			Entry{LedgerAccountID: CashAccountID(trade.SellerAccountID), Bucket: BucketFrozen, Delta: -sellerDeficit},
+		)
 	}
+	if feeIncome > 0 {
+		entries = append(entries,
+			Entry{LedgerAccountID: FeeIncomeAccountID, Bucket: BucketAvailable, Delta: feeIncome},
+		)
+	}
+	entries = append(entries,
+		Entry{LedgerAccountID: SecurityAccountID(trade.SellerAccountID, trade.Symbol), Bucket: BucketFrozen, Delta: -trade.Qty},
+		Entry{LedgerAccountID: SecurityAccountID(trade.BuyerAccountID, trade.Symbol), Bucket: BucketLocked, Delta: trade.Qty},
+	)
 	// Pre-validate the FIFO lot consumption plan before posting anything so a
 	// bad lot state cannot leave the ledger posted and lots half-updated.
 	preRemaining := trade.Qty
@@ -443,6 +474,9 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 	// Mutate reservations/lots only after the balanced posting succeeds.
 	buyRes.CashRemaining -= buyerDebit
 	sellRes.SecurityRemaining -= trade.Qty
+	sellRes.CashRemaining -= sellerDeficit
+	l.orderFees[trade.BuyOrderID] = &buyNext
+	l.orderFees[trade.SellOrderID] = &sellNext
 	remainingQty := trade.Qty
 	proceedsLeft := sellerCredit
 	realizedTotal := int64(0)
@@ -465,7 +499,7 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 		if take == remainingQty {
 			proceedsTake = proceedsLeft
 		} else {
-			proceedsTake, err = proportional(sellerCredit, take, trade.Qty)
+			proceedsTake, err = proportionalProceeds(sellerCredit, take, trade.Qty)
 			if err != nil {
 				return nil, err
 			}
@@ -496,8 +530,35 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 		BuyerCashDebit: buyerDebit, SellerCashCredit: sellerCredit,
 		BuyerCommission: buyFees.CommissionCents, SellerCommission: sellFees.CommissionCents,
 		StampTaxCents: sellFees.StampTaxCents, FeeIncomeCents: feeIncome,
-		BuyerLotID: buyerLotID, RealizedPnLCents: realizedTotal,
+		SellerFeeReserveUsedCents: sellerDeficit,
+		BuyerLotID:                buyerLotID, RealizedPnLCents: realizedTotal,
 	}, nil
+}
+
+// nextOrderFeeState advances an order's cumulative fee state by one fill and
+// returns the incremental fees allocated to that fill (SPEC v5.3).
+func nextOrderFeeState(side Side, prev orderFeeState, tradeGrossCents int64) (orderFeeState, Fees, error) {
+	cumGross, err := checkedAdd(prev.FilledGrossCents, tradeGrossCents)
+	if err != nil {
+		return orderFeeState{}, Fees{}, err
+	}
+	target, err := orderFeesForGross(side, cumGross)
+	if err != nil {
+		return orderFeeState{}, Fees{}, err
+	}
+	if target.CommissionCents < prev.CommissionCents || target.StampTaxCents < prev.StampTaxCents {
+		return orderFeeState{}, Fees{}, fmt.Errorf("order cumulative fees decreased for %s", side)
+	}
+	incremental := Fees{
+		GrossCents:      tradeGrossCents,
+		CommissionCents: target.CommissionCents - prev.CommissionCents,
+		StampTaxCents:   target.StampTaxCents - prev.StampTaxCents,
+	}
+	return orderFeeState{
+		FilledGrossCents: cumGross,
+		CommissionCents:  target.CommissionCents,
+		StampTaxCents:    target.StampTaxCents,
+	}, incremental, nil
 }
 
 func proportional(total, part, whole int64) (int64, error) {
@@ -512,6 +573,34 @@ func proportional(total, part, whole int64) (int64, error) {
 		return 0, err
 	}
 	return roundHalfUp(num, whole)
+}
+
+// proportionalProceeds splits signed net proceeds across consumed lots; the
+// last lot receives the remainder so the allocation sums exactly.
+func proportionalProceeds(total, part, whole int64) (int64, error) {
+	if whole <= 0 || part < 0 || part > whole {
+		return 0, fmt.Errorf("invalid proportional args total=%d part=%d whole=%d", total, part, whole)
+	}
+	if part == whole || total == 0 {
+		return total, nil
+	}
+	negative := total < 0
+	absTotal := total
+	if negative {
+		absTotal = -absTotal
+	}
+	num, err := checkedMul(absTotal, part)
+	if err != nil {
+		return 0, err
+	}
+	share, err := roundHalfUp(num, whole)
+	if err != nil {
+		return 0, err
+	}
+	if negative {
+		return -share, nil
+	}
+	return share, nil
 }
 
 // ReleaseReservation returns all remaining frozen cash/security to available

@@ -3,7 +3,8 @@
 fixture 是 Go / Python 跨语言对拍的唯一数值契约；本测试验证：
 1. `tests/fixtures/p6_market_golden.json` 与生成器输出一致（防止手改 / 漂移）；
 2. 费用 / 涨跌停用例与现有 `CostModel` / `a_share_rules` 参考实现一致；
-3. 订单守卫、状态机、账本、收益、AI 标签 / 统一规则、S0 冻结项与 SPEC v5.1 一致。
+3. 订单守卫、状态机、账本、收益、AI 标签 / 统一规则、S0 冻结项与 SPEC v5.3 一致
+   （S1b 状态机补齐 4 条合法转移，共 77 条）。
 """
 
 from __future__ import annotations

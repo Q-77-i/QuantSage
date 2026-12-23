@@ -4,7 +4,7 @@
 - 费用 / 舍入：现有 `app.backtest.costs.CostModel` + `a_share_rules.round_to_cent`；
 - 涨跌停：现有 `a_share_rules.limit_pct` / `limit_band`（板别、ST 口径以现有实现为准；
   现有 `_ST_MAIN_BOARD = 0.10`，不是教科书上的 5%）；
-- 订单状态机 / 账本 / 收益 / AI 标签：`docs/specs/P6-Sm.md` v5.1 的契约（S0 冻结）。
+- 订单状态机 / 账本 / 收益 / AI 标签：`docs/specs/P6-Sm.md` v5.3 的契约（S0 冻结 + S1b 状态机补齐）。
 
 Go 侧（S1 起）读取同一份 JSON 对拍；新增用例只追加、不改既有 id。
 用法：`cd backend && uv run python scripts/gen_market_golden_vectors.py [--check]`
@@ -31,7 +31,7 @@ FIXTURE = REPO / "backend" / "tests" / "fixtures" / "p6_market_golden.json"
 SCHEMA_VERSION = 1
 COSTS = CostModel()
 
-#: S0 冻结的规则（与 docs/specs/P6-Sm.md v5.1 对应）。
+#: S0 冻结的规则（与 docs/specs/P6-Sm.md v5.3 对应；S1b 只补齐状态机转移，未改冻结值）。
 FROZEN_RULES: dict[str, Any] = {
     "normalized_return": {
         "formula": "(prod(1 + r_t)) ^ (season_days / active_days) - 1",
@@ -247,11 +247,15 @@ ORDER_TRANSITIONS: dict[tuple[str, str], str] = {
     ("OPEN", "CANCEL_REQUEST"): "PENDING_CANCEL",
     ("OPEN", "EXPIRE"): "EXPIRED",
     ("OPEN", "HALT_CANCEL"): "CANCELLED",
+    ("OPEN", "ACCEPT_IOC_CANCEL"): "CANCELLED",
+    ("OPEN", "SELF_TRADE_CANCEL"): "CANCELLED",
     ("PARTIALLY_FILLED", "PARTIAL_FILL"): "PARTIALLY_FILLED",
     ("PARTIALLY_FILLED", "FULL_FILL"): "FILLED",
     ("PARTIALLY_FILLED", "CANCEL_REQUEST"): "PENDING_CANCEL",
     ("PARTIALLY_FILLED", "EXPIRE"): "EXPIRED",
     ("PARTIALLY_FILLED", "HALT_CANCEL"): "CANCELLED",
+    ("PARTIALLY_FILLED", "ACCEPT_IOC_CANCEL"): "CANCELLED",
+    ("PARTIALLY_FILLED", "SELF_TRADE_CANCEL"): "CANCELLED",
     ("PENDING_CANCEL", "PARTIAL_FILL"): "PENDING_CANCEL",
     ("PENDING_CANCEL", "FULL_FILL"): "FILLED",
     ("PENDING_CANCEL", "CANCEL_EXECUTE"): "CANCELLED",
@@ -273,6 +277,7 @@ ALL_EVENTS = (
     "CANCEL_EXECUTE",
     "EXPIRE",
     "HALT_CANCEL",
+    "SELF_TRADE_CANCEL",
 )
 
 
@@ -561,7 +566,7 @@ def build_vectors() -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
         "generated_by": "backend/scripts/gen_market_golden_vectors.py",
-        "source": "P6-Sm SPEC v5.1; existing CostModel / a_share_rules; S0 frozen rules",
+        "source": "P6-Sm SPEC v5.3; existing CostModel / a_share_rules; S0 frozen rules",
         "frozen_rules": FROZEN_RULES,
         "cases": cases,
     }

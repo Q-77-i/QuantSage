@@ -334,6 +334,155 @@ func TestRandomLedgerOperationsKeepInvariants(t *testing.T) {
 	}
 }
 
+// TestOrderLevelFeeAcrossPartialFills verifies SPEC v5.3: the 500-cent minimum
+// commission is charged once per order and allocated incrementally across
+// partial fills, so a 1000-share buy filled by ten 100-share sellers never
+// exhausts the frozen fee allowance.
+func TestOrderLevelFeeAcrossPartialFills(t *testing.T) {
+	l := NewLedger()
+	const symbol = "600519"
+	if err := l.GenesisFunding("tx-gen-buyer", "idem-gen-buyer", "buyer", 2_000_000); err != nil {
+		t.Fatal(err)
+	}
+	sellers := make([]string, 10)
+	for i := range sellers {
+		sellers[i] = "s" + itoa(i)
+		if err := l.InitialAllocation("alloc-"+sellers[i], "alloc-"+sellers[i], sellers[i], symbol, "lot-"+sellers[i],
+			100, "2026-12-24", "2026-12-24"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buyRes, err := l.ReserveBuy("freeze-buy", "freeze-buy", "buy-1", "buyer", symbol, 1000, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buyRes.CashReserved != 1_000_500 {
+		t.Fatalf("buy reserve = %d want 1000500", buyRes.CashReserved)
+	}
+	totalFees := int64(0)
+	for i, seller := range sellers {
+		sellOrder := "sell-" + itoa(i)
+		if _, err := l.ReserveSell("freeze-"+sellOrder, "freeze-"+sellOrder, sellOrder, seller, symbol, 100, 1000, "2026-12-24"); err != nil {
+			t.Fatalf("reserve sell %d: %v", i, err)
+		}
+		res, err := l.SettleTrade("settle-"+itoa(i), "settle-"+itoa(i), TradeFill{
+			TradeID: "trade-" + itoa(i), BuyOrderID: "buy-1", SellOrderID: sellOrder, Symbol: symbol,
+			BuyerAccountID: "buyer", SellerAccountID: seller, PriceCents: 1000, Qty: 100,
+			TradeDate: "2026-12-24", SellableDate: "2026-12-25",
+		})
+		if err != nil {
+			t.Fatalf("settle fill %d: %v", i, err)
+		}
+		wantBuyerComm := int64(0)
+		if i == 0 {
+			wantBuyerComm = 500
+		}
+		if res.BuyerCommission != wantBuyerComm {
+			t.Fatalf("fill %d buyer commission = %d want %d", i, res.BuyerCommission, wantBuyerComm)
+		}
+		if res.SellerCommission != 500 || res.StampTaxCents != 50 {
+			t.Fatalf("fill %d seller fees = commission %d stamp %d", i, res.SellerCommission, res.StampTaxCents)
+		}
+		totalFees += res.FeeIncomeCents
+		if err := l.ReleaseReservation("release-"+sellOrder, "release-"+sellOrder, sellOrder); err != nil {
+			t.Fatal(err)
+		}
+	}
+	buyAfter, _ := l.ReservationView("buy-1")
+	if buyAfter.CashRemaining != 0 {
+		t.Fatalf("buy reservation remaining = %d want 0", buyAfter.CashRemaining)
+	}
+	if err := l.ReleaseReservation("release-buy", "release-buy", "buy-1"); err != nil {
+		t.Fatal(err)
+	}
+	if totalFees != 6_000 {
+		t.Fatalf("total fee income = %d want 6000", totalFees)
+	}
+	if got := l.Balance(FeeIncomeAccountID, BucketAvailable); got != 6_000 {
+		t.Fatalf("fee income balance = %d want 6000", got)
+	}
+	if err := l.CheckBasicInvariants(); err != nil {
+		t.Fatalf("invariants: %v", err)
+	}
+}
+
+// TestSellFeeReserveCoversNegativeProceeds verifies the sell fee fallback:
+// when fees exceed gross proceeds, the deficit is drawn from the frozen fee
+// cash reserve instead of overdrawing available cash.
+func TestSellFeeReserveCoversNegativeProceeds(t *testing.T) {
+	l := NewLedger()
+	const symbol = "600519"
+	if err := l.GenesisFunding("tx-gen-seller", "idem-gen-seller", "seller", 1_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.GenesisFunding("tx-gen-buyer", "idem-gen-buyer", "buyer", 100_000); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.InitialAllocation("alloc", "alloc", "seller", symbol, "lot-s", 200, "2026-12-24", "2026-12-24"); err != nil {
+		t.Fatal(err)
+	}
+	sellRes, err := l.ReserveSell("freeze-sell", "freeze-sell", "sell-1", "seller", symbol, 200, 1, "2026-12-24")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sellRes.CashReserved != 400 {
+		t.Fatalf("sell fee cash reserve = %d want 400", sellRes.CashReserved)
+	}
+	buyRes, err := l.ReserveBuy("freeze-buy", "freeze-buy", "buy-1", "buyer", symbol, 200, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if buyRes.CashReserved != 700 {
+		t.Fatalf("buy reserve = %d want 700", buyRes.CashReserved)
+	}
+	first, err := l.SettleTrade("st-1", "st-1", TradeFill{
+		TradeID: "t-1", BuyOrderID: "buy-1", SellOrderID: "sell-1", Symbol: symbol,
+		BuyerAccountID: "buyer", SellerAccountID: "seller", PriceCents: 1, Qty: 100,
+		TradeDate: "2026-12-24", SellableDate: "2026-12-25",
+	})
+	if err != nil {
+		t.Fatalf("first settle: %v", err)
+	}
+	if first.BuyerCommission != 500 || first.SellerCommission != 500 || first.StampTaxCents != 0 ||
+		first.BuyerCashDebit != 600 || first.SellerCashCredit != -400 || first.SellerFeeReserveUsedCents != 400 ||
+		first.FeeIncomeCents != 1_000 {
+		t.Fatalf("first fill result unexpected: %+v", first)
+	}
+	second, err := l.SettleTrade("st-2", "st-2", TradeFill{
+		TradeID: "t-2", BuyOrderID: "buy-1", SellOrderID: "sell-1", Symbol: symbol,
+		BuyerAccountID: "buyer", SellerAccountID: "seller", PriceCents: 1, Qty: 100,
+		TradeDate: "2026-12-24", SellableDate: "2026-12-25",
+	})
+	if err != nil {
+		t.Fatalf("second settle: %v", err)
+	}
+	if second.BuyerCommission != 0 || second.SellerCommission != 0 || second.StampTaxCents != 0 ||
+		second.BuyerCashDebit != 100 || second.SellerCashCredit != 100 || second.FeeIncomeCents != 0 {
+		t.Fatalf("second fill result unexpected: %+v", second)
+	}
+	if err := l.ReleaseReservation("release-buy", "release-buy", "buy-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.ReleaseReservation("release-sell", "release-sell", "sell-1"); err != nil {
+		t.Fatal(err)
+	}
+	if got := l.Balance(CashAccountID("seller"), BucketAvailable); got != 700 {
+		t.Fatalf("seller available = %d want 700", got)
+	}
+	if got := l.Balance(CashAccountID("seller"), BucketFrozen); got != 0 {
+		t.Fatalf("seller frozen = %d want 0", got)
+	}
+	if got := l.Balance(CashAccountID("buyer"), BucketAvailable); got != 99_300 {
+		t.Fatalf("buyer available = %d want 99300", got)
+	}
+	if got := l.Balance(FeeIncomeAccountID, BucketAvailable); got != 1_000 {
+		t.Fatalf("fee income = %d want 1000", got)
+	}
+	if err := l.CheckBasicInvariants(); err != nil {
+		t.Fatalf("invariants: %v", err)
+	}
+}
+
 func itoa(n int) string {
 	if n == 0 {
 		return "0"

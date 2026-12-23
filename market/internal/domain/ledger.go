@@ -133,6 +133,22 @@ type balanceKey struct {
 	bucket    Bucket
 }
 
+// orderFeeState tracks an order's cumulative filled notional and fees already
+// assessed. SettleTrade uses it to allocate order-level fees incrementally
+// across partial fills (SPEC v5.3).
+type orderFeeState struct {
+	FilledGrossCents int64
+	CommissionCents  int64
+	StampTaxCents    int64
+}
+
+func (s *orderFeeState) value() orderFeeState {
+	if s == nil {
+		return orderFeeState{}
+	}
+	return *s
+}
+
 type Ledger struct {
 	accounts     map[string]LedgerAccount
 	balances     map[balanceKey]int64
@@ -142,6 +158,7 @@ type Ledger struct {
 	reservations map[string]*Reservation // order ID -> reservation
 	lots         map[string]*PositionLot
 	lotOrder     []string
+	orderFees    map[string]*orderFeeState // order ID -> cumulative fee state
 }
 
 func NewLedger() *Ledger {
@@ -152,6 +169,7 @@ func NewLedger() *Ledger {
 		idem:         make(map[string]string),
 		reservations: make(map[string]*Reservation),
 		lots:         make(map[string]*PositionLot),
+		orderFees:    make(map[string]*orderFeeState),
 	}
 }
 
@@ -418,6 +436,83 @@ func (l *Ledger) CheckBasicInvariants() error {
 	for id, lot := range l.lots {
 		if lot.RemainingQty < 0 || lot.FrozenQty < 0 || lot.FrozenQty > lot.RemainingQty || lot.RemainingQty > lot.Qty {
 			return fmt.Errorf("lot %s quantities out of range: %+v", id, lot)
+		}
+	}
+	// I10: bucket balances must equal the projection of all posted entries.
+	projected := make(map[balanceKey]int64, len(l.balances))
+	for _, tx := range l.txLog {
+		for _, entry := range tx.Entries {
+			key := balanceKey{entry.LedgerAccountID, entry.Bucket}
+			next, ok := safeAdd(projected[key], entry.Delta)
+			if !ok {
+				return ErrOverflow
+			}
+			projected[key] = next
+		}
+	}
+	for key, balance := range l.balances {
+		if projected[key] != balance {
+			return fmt.Errorf("balance %s/%s = %d does not match ledger entries projection %d",
+				key.accountID, key.bucket, balance, projected[key])
+		}
+	}
+	for key, amount := range projected {
+		if amount != 0 {
+			if balance, ok := l.balances[key]; !ok || balance != amount {
+				return fmt.Errorf("ledger entries project %s/%s = %d but stored balance is %d",
+					key.accountID, key.bucket, amount, balance)
+			}
+		}
+	}
+	// I3/I4: security balances equal lot sums; frozen securities equal frozen
+	// lots and held sell reservation allocations.
+	type ownerSymbol struct {
+		owner  string
+		symbol string
+	}
+	lotRemaining := make(map[ownerSymbol]int64)
+	lotFrozen := make(map[ownerSymbol]int64)
+	for _, lot := range l.lots {
+		key := ownerSymbol{lot.AccountID, lot.Symbol}
+		lotRemaining[key] += lot.RemainingQty
+		lotFrozen[key] += lot.FrozenQty
+	}
+	reservedFrozen := make(map[ownerSymbol]int64)
+	for _, res := range l.reservations {
+		if res.Status != ReservationHeld || res.Side != SideSell {
+			continue
+		}
+		key := ownerSymbol{res.AccountID, res.Symbol}
+		for _, alloc := range res.LotAllocs {
+			reservedFrozen[key] += alloc.Qty - alloc.ConsumedQty
+		}
+	}
+	for key, remaining := range lotRemaining {
+		accountID := SecurityAccountID(key.owner, key.symbol)
+		if l.Balance(accountID, BucketAvailable)+l.Balance(accountID, BucketFrozen)+l.Balance(accountID, BucketLocked) != remaining {
+			return fmt.Errorf("security balance for %s/%s does not match lots remaining %d",
+				key.owner, key.symbol, remaining)
+		}
+	}
+	for _, acc := range l.accounts {
+		if acc.Kind != AccountSecurity {
+			continue
+		}
+		key := ownerSymbol{acc.OwnerID, string(acc.Asset)[len("STOCK:"):]}
+		frozen := l.Balance(acc.ID, BucketFrozen)
+		if frozen != lotFrozen[key] {
+			return fmt.Errorf("frozen securities for %s/%s = %d, lots frozen = %d",
+				key.owner, key.symbol, frozen, lotFrozen[key])
+		}
+		if frozen != reservedFrozen[key] {
+			return fmt.Errorf("frozen securities for %s/%s = %d, sell reservations = %d",
+				key.owner, key.symbol, frozen, reservedFrozen[key])
+		}
+	}
+	for key, qty := range reservedFrozen {
+		if qty != 0 && lotFrozen[key] != qty {
+			return fmt.Errorf("sell reservation frozen %s/%s = %d, lots frozen = %d",
+				key.owner, key.symbol, qty, lotFrozen[key])
 		}
 	}
 	return nil

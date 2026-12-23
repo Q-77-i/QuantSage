@@ -2,7 +2,7 @@
 
 > 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.24）→ 本文（技术规格）→ 代码
 >
-> 版本 **v5.2** ｜ 2026-12-24 ｜ 状态：**S0 已完成；S1 进行中（S1a 领域内核已完成）**——S1b 撮合内核 / 确定性引擎起待做；S1c–S1e 待做。
+> 版本 **v5.3** ｜ 2026-12-24 ｜ 状态：**S0 已完成；S1 进行中（S1a 领域内核、S1b 撮合内核与确定性引擎已完成）**——S1c 持久化与引擎恢复起待做；S1c–S1e 待做。
 >
 > 本文覆盖 PRD §2.5 的 P6-Sm S0–S5。**前置**：不要求 P5 全部完成，但 S0/S1 启动前须具备 P5 必要基础能力：Go 基础服务、鉴权（复用 `public.users` / JWT / 角色）、`market` schema 版本化迁移、基础可观测性（Prometheus 指标 / JSON 日志 / request_id / 健康检查）、可靠事件处理（outbox / 重试 / 幂等；NATS JetStream 可先单节点）。P6 不重复造两套网关 / 总线。
 >
@@ -151,9 +151,10 @@
 | `PENDING_CANCEL` | 撤单执行前仍有成交 | `PENDING_CANCEL`（累计） | Engine | `filled_qty` 增加 |
 | `PENDING_CANCEL` | 撤单执行（有剩余） | `CANCELLED` | Engine | 保留 `filled_qty`，释放剩余预留 |
 | `PENDING_CANCEL` | 撤单前已全成 / 过期 | `FILLED` / `EXPIRED` | Engine | 写 `CANCEL_REJECTED` 事件，终态不变 |
-| `OPEN` / `PARTIALLY_FILLED` | 部分 / 全部成交 | `PARTIALLY_FILLED` / `FILLED` | Engine | 累计成交不得超 `qty` |
-| `QUEUED` / `OPEN` / `PARTIALLY_FILLED` | IOC / 市价剩余撤销 | `CANCELLED` | Engine | 市价单内部强制 IOC |
-| `OPEN` / `PARTIALLY_FILLED` | 收盘 / 停牌取消 | `EXPIRED` / `CANCELLED` | Engine | `EXPIRE_DAY` / 停牌命令 |
+| `OPEN` / `PARTIALLY_FILLED` | 部分 / 全部成交 | `PARTIALLY_FILLED` / `FILLED` | Engine | 累计成交不得超 `qty`；`PARTIAL_FILL` / `FULL_FILL` |
+| `QUEUED` / `OPEN` / `PARTIALLY_FILLED` | IOC / 市价剩余撤销 | `CANCELLED` | Engine | `ACCEPT_IOC_CANCEL` 事件；市价单内部强制 IOC；保留 `filled_qty` |
+| `OPEN` / `PARTIALLY_FILLED` | 自成交防范撤被动方（`cancel_passive`） | `CANCELLED` | Engine | `SELF_TRADE_CANCEL` 事件；撤被动方剩余并释放预留，主动方继续 |
+| `OPEN` / `PARTIALLY_FILLED` | 收盘 / 停牌取消 | `EXPIRED` / `CANCELLED` | Engine | `EXPIRE` / `HALT_CANCEL` 命令 |
 
 约束：
 
@@ -161,6 +162,7 @@
 - 只有 `QUEUED` / `OPEN` / `PARTIALLY_FILLED` / `PENDING_CANCEL` 可产生成交；终态后任何命令不得产生成交 / 新预留；终态必须有清算释放任务。
 - 首版订单类型：`limit` / `market`；有效期：`day` / `ioc`；不支持 GTC。市价单转换为「对手方最优价成交、买入上限涨停价 / 卖出下限跌停价、剩余立即撤销」的 IOC 限价单；集合竞价阶段不接受市价单。
 - 非法状态转移 REST 返回 409；引擎收到重复 / 非法命令写 `INVALID_COMMAND` 事件并告警，不静默执行。
+- **S1b 转移补齐（v5.3）**：合法转移共 **25 条**（S0 21 条 + `OPEN` / `PARTIALLY_FILLED` 的 `ACCEPT_IOC_CANCEL` 与 `SELF_TRADE_CANCEL` 各 2 条）；首笔成交用 `ACCEPT_PARTIAL` / `ACCEPT_FULL`（来自 `QUEUED`），挂单后成交用 `PARTIAL_FILL` / `FULL_FILL`。金向量同步扩展为 77 条（见 §9.2 / 附录 A）。
 
 ### 2.5 账本、费用与持仓
 
@@ -172,7 +174,7 @@
 | `INITIAL_ALLOCATION` | 证券发行户 `−Q`；参与者证券 `+Q`（按规则 `locked` 或 `available`） | 发行库存；总量进入对账 |
 | `FREEZE_BUY` | 参与者现金 `available −R`；`frozen +R` | `R = 限价 × 数量 + 费用上限`；市价用涨停价 |
 | `FREEZE_SELL` | 参与者证券 `available −Q`；`frozen +Q`；必要时现金 `available −fee_reserve`、`frozen +fee_reserve` | 只冻结 `sellable_date ≤ 当前交易日` 的批次（FIFO）；费用可能超过成交额时冻结现金兜底 |
-| `SETTLE_BUY` | 买方现金 `frozen −(成交额 + 买方费用)`；买方证券 `locked +qty`；卖方现金 `available +(成交额 − 卖方费用)`；卖方证券 `frozen −qty`；费用户 `+买卖双方费用` | 买卖双方 + 费用户在同一复式事务平衡 |
+| `SETTLE_BUY` | 买方现金 `frozen −(成交额 + 买方费用)`；买方证券 `locked +qty`；卖方现金 `available +(成交额 − 卖方费用)`（净得为负时差额从卖单 `frozen` 费用现金补足，`available` 不减少）；卖方证券 `frozen −qty`；费用户 `+买卖双方费用` | 买卖双方 + 费用户在同一复式事务平衡；费用为按订单累计差额分摊后的本笔增量 |
 | `RELEASE` | 冻结剩余现金 / 证券由 `frozen` 回 `available`；卖单费用预留同理 | 终态释放；引擎保证在全部成交事件之后 |
 | `UNLOCK_T1` | 同账户证券 `locked −qty`；`available +qty` | 仅 `sellable_date ≤ 下一交易日` 的批次 |
 | `ADJUSTMENT` | 目标账户与对偶系统户成对分录；平衡 | 只追加；必须关联 `adjustment_request`，记录前后余额与审计 |
@@ -181,6 +183,7 @@
 
 - 佣金双边万 2.5（`25/100000`），单笔最低 5 元 = `500` 分；印花税卖出 0.05%（`5/10000`）；共享市场**不叠加固定滑点**（订单簿冲击替代）；首版不另收过户费。
 - 全程整数分 / 整数股：价格 `BIGINT` 分、数量 `BIGINT` 股；费用按整数有理数计算，`ROUND_HALF_UP` 到分；Python `CostModel` / `a_share_rules` 生成金向量，Go 对拍。
+- **费用按订单累计成交额计（v5.3 冻结）**：最低佣金 500 分**每个订单只计一次**（不因分笔成交重复收最低佣金）；印花税按订单累计卖出成交额计算。分笔成交的每笔清算按「累计目标费用 − 已计费用」的差额分摊（首笔可含最低佣金差额，后续只补差额），全部成交合计等于按该订单累计成交额计算的费用；`order_fills` 记录分摊后的每笔费用。买单冻结清算在任意分笔顺序下都足够；卖单费用现金兜底按最小成交单位（100 股；订单数量不足 100 股时为订单数量）在限价的最小可能成交额计算；某笔卖方净得为负时由卖单冻结费用现金补足，终态释放剩余。
 - 现有 `a_share_rules.TICK = 0.005` 是原始行情贴价容差；共享市场最小报价单位为 1 分（0.01 元）。
 - 买入冻结示例：100 股 @ 1500.00 元（150000 分）= 15,000,000 分；佣金 `max(15,000,000×25/100000=3750, 500)=3750` 分；冻结 **15,003,750 分**。
 
@@ -271,11 +274,19 @@
 ### 3.3 撮合
 
 - **连续交易**：价格优先、同价时间优先；买从卖一档起、卖价 ≤ 买单限价成交；卖对称；成交价取被动方挂单价；每笔生成 `Trade` + 两条 `OrderFill`；部分成交 FIFO。
-- **集合竞价（开盘 / 收盘）**：按「最大可成交量 → 最小剩余不平衡量 → 最接近参考价（前收 / 最新价）」确定单一成交价，按价格优先分配；未成交开盘限价单进入连续交易，收盘按规则过期；纯函数实现 + 穷举 / 属性测试；集合竞价不接受市价单。
-- **自成交防范（S0 冻结）**：同账户买卖不得撮合；采用 **`cancel_passive`**——取消被动方（挂单）剩余并释放其剩余预留、记录订单事件，主动方继续与下一对手方撮合；AI 模板避免自我对敲。
+- **阶段与引擎行为（v5.3 冻结）**：`opening_auction` / `closing_auction` 仅接受限价单并在簿内累积，阶段结束时统一集合竞价；`continuous` 接受限价 / 市价单并即时连续撮合；`pre_open` / `lunch_break` / `closed` 拒绝新单（`ENGINE_REJECT` + `REJECT_INVALID_STATE`，释放预留），撤单与阶段命令仍可处理；`closed` 为当日终态，不可重新开盘。
+- **市价单（v5.3 冻结）**：`market` 必须 `tif=ioc`；连续交易中转换为「买入上限涨停价 / 卖出下限跌停价」的 IOC 限价单撮合，剩余以 `ACCEPT_IOC_CANCEL` 撤销并释放；集合竞价阶段拒绝（`REJECT_INVALID_ORDER`）；IOC 限价单在集合竞价中可参与竞价，未成交剩余在竞价结束按 `ACCEPT_IOC_CANCEL` 撤销。
+- **集合竞价（开盘 / 收盘，v5.3 冻结算法）**：
+  - 候选价 = 当前簿内限价单去重后的限价（升序）；参考价：开盘竞价取前收，收盘竞价取当日最新成交价（无成交则前收）。
+  - 对候选价 `P`：`B(P) = Σ(买价 ≥ P 的剩余数量)`，`S(P) = Σ(卖价 ≤ P 的剩余数量)`，`V(P) = min(B, S)`，`imbalance(P) = |B − S|`。
+  - 成交价取 `V` 最大 → `imbalance` 最小 → `|P − 参考价|` 最小 → 较低价；`V = 0` 时无成交价、不产生成交、不改最新价。
+  - 成交价 `P*` 单一价；买方 `限价 ≥ P*`、卖方 `限价 ≤ P*` 按价格优先、同价时间优先分配，配对生成成交（`aggressor_side = auction`）；边际一方部分成交；全部成交价在当日涨跌停区间内。
+  - 开盘竞价在离开 `opening_auction` 时执行，未成交 DAY 剩余进入连续交易，IOC 剩余撤销；收盘竞价在 `closing_auction → closed` 时对全部挂单（含连续交易带入的限价单）执行，未成交 DAY 剩余 `EXPIRE`，IOC 剩余 `ACCEPT_IOC_CANCEL`；全部剩余终态并释放预留。
+  - 纯函数实现（价格计算）+ 穷举 / 属性测试；集合竞价不接受市价单。
+- **自成交防范（S0 冻结 + v5.3 竞价口径）**：同账户买卖不得撮合；采用 **`cancel_passive`**——连续交易中取消被动方（挂单）剩余并释放其剩余预留、记录 `SELF_TRADE_CANCEL` 事件，主动方继续与下一对手方撮合；集合竞价期间新单与同账户对手方既有挂单价格存在交叉（新买价 ≥ 同账户卖价，或新卖价 ≤ 同账户买价）时，立即撤销既有挂单剩余并释放、记录事件，新单继续；AI 模板避免自我对敲。
 - **涨跌停（S0 冻结）**：订单价格必须在当日 `[limit_down, limit_up]` 内；涨停 / 跌停可排队不保证成交；不设「一字板拒单」简单规则，流动性由订单簿决定；**标的必须在创建市场时映射到已知板别（`limit_pct` 非空）且 `prev_close > 0`**（前收取历史/配置参考价）；未知板别 / 无有效前收的标的不允许启用（`symbol_status=disabled`），相关订单拒 `REJECT_SYMBOL_DISABLED`（fail closed，不静默跳过涨跌停）；ST 幅度沿用现有 `a_share_rules`（当前主板 ST 为 10%，`_ST_MAIN_BOARD=0.10`）；首日涨跌停以配置的前收计算。
-- **停牌 / 暂停**：管理员停牌后新单拒绝；未终态订单默认撤销并释放（可配置只冻结挂单）；恢复需管理员动作并审计。
-- **确定性**：同命令序列 + 初始状态 → 同输出；引擎不依赖 wall clock 做价格 / 排序；随机数只在 AI 侧且带种子；Go map 遍历不得参与顺序决策（显式排序）。
+- **停牌 / 暂停**：管理员停牌命令撤销该标的全部未终态挂单（`HALT_CANCEL` → `CANCELLED`，释放预留）；停牌期间新单拒绝（`REJECT_SUSPENDED`）；`RESUME_SYMBOL` 恢复后新单可入；`EXPIRE_DAY` 使全部未终态挂单 `EXPIRE`。
+- **确定性**：同命令序列 + 初始状态 → 同输出；引擎不依赖 wall clock 做价格 / 排序；随机数只在 AI 侧且带种子；Go map 遍历不得参与顺序决策（显式排序）；引擎以命令序号 `seq` 连续递增，每个命令输出事件 / 成交确定性清算任务，快照确定性序列化且 `state_hash` 可由快照重算，日志按 `seq` 重放结果一致（S1b 内存引擎；S1c 落 `engine_journal` / `engine_snapshots`）。
 
 ### 3.4 撤单与过期
 
@@ -297,7 +308,7 @@
 
 1. 每 shard 在 `shard_leases` 一行（`leader_id`、`epoch`、`expires_at`）；Engine 条件更新抢占过期租约并 `epoch + 1`，定期续租。
 2. 引擎每批命令事务先执行 fencing 守卫：对 lease 行条件 UPDATE（`leader_id`、`epoch` 匹配且未过期），0 行立即退位；新 leader 必须等过期并递增 epoch；旧 leader 后续写入失败。
-3. 新 leader：加载最新 `engine_snapshots`（state + `seq`），重放其后 `engine_journal` 到最新 `seq`，重建订单簿 / 订单索引，校验 `state_hash`，继续处理 `pending` 命令；快照按命令数 / 时间（S1 定，如每 5000 条或 5 秒）生成；日终可归档旧日志 / 快照（可延）。
+3. 新 leader：加载最新 `engine_snapshots`（state + `seq`），重放其后 `engine_journal` 到最新 `seq`，重建订单簿 / 订单索引，校验 `state_hash`，继续处理 `pending` 命令；快照按命令数 / 时间（S1 定，如每 5000 条或 5 秒）生成；日终可归档旧日志 / 快照（可延）。S1b 内存引擎约定：每处理一条命令 `seq + 1` 并记一条日志（命令 + 输出事件 / 成交 / 清算任务），快照为规范 JSON（订单按 `priority_seq` 排序，标的按代码排序，重建订单簿），`state_hash = SHA-256(快照字节)`。
 4. 客户端超时用同一 `client_order_id` 重试；未确认命令仍在 `engine_commands`，新 leader 处理；清算 / 账本任务由 `settlement_tasks` / outbox 重试；**应用层故障下已确认写入 RPO = 0（须在 PG 同步提交后返回；数据库故障按部署级别报告）**。
 5. 故障矩阵见附录 B（本地 / 双机 / 级别 C 分开记录）。
 
@@ -781,8 +792,8 @@ N_ai_max = min(
 
 | 切片 | 内容 | 状态 | 证据 |
 |---|---|---|---|
-| S1a | 领域内核与金向量对拍：`market/internal/domain`（费用 / 涨跌停 / 整手 / T+1 / 状态机 / 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / T+1 解锁 / 追加调整） | ✅ 完成 | 73 条 S0 金向量 Go 对拍通过；账本 / 幂等 / T+1 / FIFO / 调整回滚 / 1000 步随机操作不变量测试通过；`gofmt` / `go vet` / `go test` / `go build` 绿 |
-| S1b | 撮合内核与确定性引擎（连续订单簿 / 集合竞价 / `cancel_passive` / 市价 IOC / 日志快照 / 1 万+ 随机不变量） | ⏳ 待做 | — |
+| S1a | 领域内核与金向量对拍：`market/internal/domain`（费用 / 涨跌停 / 整手 / T+1 / 状态机 / 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / T+1 解锁 / 追加调整） | ✅ 完成 | 73 条 S0 金向量 Go 对拍通过（S1b 扩展至 77 条）；账本 / 幂等 / T+1 / FIFO / 调整回滚 / 1000 步随机操作不变量测试通过；`gofmt` / `go vet` / `go test` / `go build` 绿 |
+| S1b | 撮合内核与确定性引擎（连续订单簿 / 集合竞价 / `cancel_passive` / 市价 IOC / 日志快照 / 1 万+ 随机不变量） | ✅ 完成 | `market/internal/engine`（价格时间优先订单簿 / 集合竞价 / `cancel_passive` / 市价 IOC / 停牌恢复 / 日志快照 state_hash / 重放 / 同进程账本预留清算集成）；状态机金向量 77 条对齐；订单级累计费用与卖单费用兜底；12,000+ 随机命令 I1–I14 检查与最终对账 0 差异；快照 + 日志重放一致；`gofmt` / `go vet` / `go test ./...` / `go build` 绿 |
 | S1c | PG `market` schema 完整迁移 / 准入事务 / 引擎命令队列 journal lease / 清算 worker / Reconciler I1–I14 / 调整请求 / 投影重建 / 审计 | ⏳ 待做 | — |
 | S1d | REST + 登录鉴权 + WS 基础 + 赛季骨架 + 管理端点 | ⏳ 待做 | — |
 | S1e | 最小前端交易终端 + 本地单机故障恢复 + 多进程测试 + S1 验收 | ⏳ 待做 | — |
@@ -792,11 +803,11 @@ N_ai_max = min(
 ### 9.2 S0 执行清单（已完成）
 
 - [x] 契约冻结与冻结项确认：本 SPEC v5.1（十项拍板 + §12.3 S0 冻结项；用户 2026-12-24 确认）。
-- [x] 金向量生成：`backend/scripts/gen_market_golden_vectors.py` → `backend/tests/fixtures/p6_market_golden.json`（73 条，确定性 JSON；`--check` 可校验）；`backend/tests/test_p6_market_golden_vectors.py` 10 项通过；`market/internal/golden` Go 读取 / schema 测试通过。覆盖：
+- [x] 金向量生成：`backend/scripts/gen_market_golden_vectors.py` → `backend/tests/fixtures/p6_market_golden.json`（S0 基线 73 条，确定性 JSON；S1b 状态机新增 4 条合法转移后共 77 条；`--check` 可校验）；`backend/tests/test_p6_market_golden_vectors.py` 10 项通过；`market/internal/golden` Go 读取 / schema 测试通过。覆盖：
   - 费用（7 条）：最低佣金、比例佣金边界（成交额 2,002,000 分 → 501 分）、印花税舍入、大额卖出、150000 分示例冻结；
   - 涨跌停（8 条）：主板 10% / 创业板与科创板 20% / 北交所 30% / 主板 ST 10%（沿用现有实现）、四舍五入、极低价、未知板别不可上市；
   - 订单守卫（6 条）：整手、T+1、市价按涨停价冻结、未知板别 `REJECT_SYMBOL_DISABLED`；
-  - 状态机（31 条）：全部合法转移 + 10 条代表性非法转移；
+  - 状态机（S0 31 条；S1b 补齐 `OPEN` / `PARTIALLY_FILLED` 的 `ACCEPT_IOC_CANCEL` 与 `SELF_TRADE_CANCEL` 后 35 条，总金向量 77 条）：全部合法转移 + 10 条代表性非法转移；
   - 收益（9 条）：绝对收益、归一化收益、`active_days` / 10% 比例边界、active=0；
   - 账本（5 条）：注资、买入冻结、部分成交 40 股 + 撤余（双边复式 / 费用 4200 分 / 余额守恒）、T+1 解锁、追加调整 +1000 分；
   - AI / 策略（7 条）：五种展示名（含编号）、统一约束、自成交 `cancel_passive`；
@@ -880,6 +891,7 @@ N_ai_max = min(
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-24 | v5.3 | **S1b 完成（S1 进行中）**：新增 `market/internal/engine` 纯 Go 撮合内核与确定性引擎（价格时间优先连续订单簿、开盘 / 收盘集合竞价、`cancel_passive` 自成交防范、市价单转 IOC、停牌 / 恢复 / 日终过期、命令级日志 seq、确定性快照与 `state_hash`、日志重放、同进程账本预留 / 清算任务集成）；状态机新增 4 条合法转移（`OPEN` / `PARTIALLY_FILLED` 的 `ACCEPT_IOC_CANCEL` 与 `SELF_TRADE_CANCEL`），金向量 73→77 条；明确费用按订单累计成交额计、最低佣金每订单一次、分笔按累计差额分摊、卖单费用现金兜底按最小成交单位计算并在净得为负时补足；明确阶段命令、市价 / IOC 剩余处理、集合竞价算法（候选价 / 最大成交量 / 最小不平衡 / 最近参考价 / 较低价平局）、开盘 / 收盘剩余处理与竞价自成交预撤；12,000+ 随机命令 I1–I14 检查与最终对账 0 差异；S1c 起待做。 |
 | 2026-12-24 | v5.2 | **S1a 完成（S1 进行中）**：新增 `market/internal/domain` 纯 Go 领域内核（费用 / 涨跌停 / 整手 / T+1 / 状态机 / 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / T+1 解锁 / 追加调整）；Go 读取金向量对 73 条 S0 用例全部通过；新增账本幂等 / 原子失败 / T+1 / FIFO / 调整回滚 / 1000 步随机不变量测试；契约数值无变更。S1b（订单簿 / 集合竞价 / 确定性引擎）起待做。 |
 | 2026-12-24 | v5.1 | **S0 完成**：确认 S0 冻结项（归一化样本阈值 `active_days < 5` 或 `active_days×10 < season_days`；默认排行按 `normalized_return` 并展示风险指标、样本不足单列；策略回测验证判定 `metrics`+`equity_curve` / `task_id=done` / 旧记录规则、`decision_time=pre_open`；自成交 `cancel_passive`；未知板别 / 无前收 fail closed `REJECT_SYMBOL_DISABLED`；8 周赛季 / 标的池配置规则）；金向量 73 条落 `backend/tests/fixtures/p6_market_golden.json` + Python 测试 10 项 + `market/internal/golden` Go 读取测试；`market/` Go / 迁移 / compose / CI / 报告模板骨架；I1–I14 seam 映射；补 ST 主板沿用现有 10% 口径。S1 待启动。 |
 | 2026-12-24 | v5.0 | 初稿：基于 P6-Sm 规划 v1.1 与 2026-12-24 十项拍板，冻结共享市场契约（全局市场 + 按标的分片、8 周赛季与绝对 / 归一化收益、100 万初始资金、已回测日线策略 + 手工、AI 两维标签 / 统一规则 / S2 校准 / S3 定默认数量、仅登录访问、管理员只追加调整、投影重建优先、本地单机 → 两台 8C16G 双机 → 可选完整 DB HA、独立 + 混合负载基准、I1–I14、S0–S5 与 S0 清单）。S0 进行中，未改代码。 |
@@ -920,7 +932,7 @@ N_ai_max = min(
 | 整手 | 买 150 股 | 拒 `REJECT_LOT` |
 | 归一化收益 | 示例：`active_days=20`, `season_days=40`, 累计 1.10 → `1.10^2−1=0.21` | 21%；`active_days<5` → `sample_sufficient=false` |
 
-> 注：S0 已生成 `backend/tests/fixtures/p6_market_golden.json`（73 条，含费用 / 涨跌停 / 整手 / T+1 / 状态机 / 账本冻结清算释放解锁调整 / 收益与样本阈值 / AI 标签与统一约束 / `frozen_rules`）；Python 参考断言与 Go `market/internal/golden` 读取测试已通过；Go 数值对拍在 S1 接入。现有 `a_share_rules` 的主板 ST 幅度当前为 10%（`_ST_MAIN_BOARD=0.10`），金向量以此为准，不按教科书 5% 实现。
+> 注：`backend/tests/fixtures/p6_market_golden.json` 在 S0 基线为 73 条（含费用 / 涨跌停 / 整手 / T+1 / 状态机 / 账本冻结清算释放解锁调整 / 收益与样本阈值 / AI 标签与统一约束 / `frozen_rules`）；S1b 状态机补齐 4 条合法转移后共 77 条；Python 参考断言、Go `market/internal/golden` 读取测试与 S1a/S1b 数值对拍均已通过。现有 `a_share_rules` 的主板 ST 幅度当前为 10%（`_ST_MAIN_BOARD=0.10`），金向量以此为准，不按教科书 5% 实现。
 
 ## 附录 B：故障演练矩阵（本地 / 双机 / 可选完整 HA 分级）
 
