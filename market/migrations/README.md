@@ -1,7 +1,9 @@
-# market schema migrations（S0 骨架）
+# market schema migrations（S1c）
 
 - 独立 PostgreSQL schema：`market`（与现有 `public` 并存，只通过外键引用 `public.users(id)`）。
-- 工具：`goose`（版本化 SQL，文件入库；S1 起接入执行与迁移校验；不改变现有 Python `init_schema`）。
-- 命名：`00001_market_schema.sql`、`00002_...` 递增；每个文件含 `-- +goose Up` / `-- +goose Down`。
-- 当前只有 `00001_market_schema.sql`（`CREATE SCHEMA` baseline）；完整表结构按 [P6-Sm SPEC §5](../../docs/specs/P6-Sm.md) 在 S1 落地。
+- 格式：goose 兼容版本化 SQL（`-- +goose Up` / `-- +goose Down`）；`embed.go` 将 `*.sql` 嵌入 Go 二进制，`internal/marketpg/migrate.go` 按版本在单事务内执行并记录 `market.schema_migrations`（重复执行幂等；不依赖外部 CLI，也兼容 goose CLI）。
+- 文件：
+  - `00001_market_schema.sql`：`CREATE SCHEMA market` baseline；
+  - `00002_market_core.sql`：完整表结构（市场 / 标的 / 行情日表 / 账户 / AI / 策略绑定 / 账本 / 预留 / 持仓 / 订单 / 事件 / 成交 / 清算任务 / 引擎命令·日志·快照·租约 / 调整请求 / 审计 / 对账 / 监控 / 赛季 / 排行 / 日权益）。
 - 迁移只做正式表结构变更；测试临时脚本不写入本目录。
+- 集成测试使用 `MARKET_TEST_DATABASE_URL` 指向的 PostgreSQL，创建临时数据库后自动执行全部迁移并在结束时删除。

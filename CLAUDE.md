@@ -9,7 +9,7 @@
 **知策 QuantSage —— PIT 约束下的 AI 投研 Agent；P6 起扩展为多人机共享模拟金融市场。**
 
 - 原有主线：多 Agent 并行取证、PIT 语义检索、结论可回测验证
-- P6-Sm（S0 已完成，S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎完成）：多个真人与零 LLM AI 进入单一全局模拟市场，共享订单簿 / 撮合 / 流动性，形成研究 → 回测 → 共享市场交易 → 赛季结算 / 复盘排行闭环（[PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场) / [P6-Sm SPEC](docs/specs/P6-Sm.md)）
+- P6-Sm（S0 已完成，S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复完成）：多个真人与零 LLM AI 进入单一全局模拟市场，共享订单簿 / 撮合 / 流动性，形成研究 → 回测 → 共享市场交易 → 赛季结算 / 复盘排行闭环（[PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场) / [P6-Sm SPEC](docs/specs/P6-Sm.md)）
 - 校招简历项目，目标中大厂
 - 核心约束：`available_at` PIT 约束——回测只能看到该时点之前的信息
 
@@ -28,7 +28,7 @@
 | 模型 | `deepseek-v4-pro`（深度）/ `deepseek-flash`（快档） | ✅ 两档均已用：辩论 / 综合用 pro，取证 / 路由 / 反思用 flash；E4 降级链 pro → flash |
 | LLM 网关 | LiteLLM | ✅ 已用（`ChatLiteLLM` 唯一构造点） |
 | 观测 | 自托管 Langfuse + Prometheus `/metrics` + JSON 日志；可选 Prometheus + Alertmanager（`monitoring` profile） | ✅ Langfuse（LLM trace / token / 成本）+ **E7e**（HTTP / 任务 / 缓存指标、request id、可选 JSON 日志）+ **S8**（队列 p95 / PG 连接 / 宿主 / 磁盘 / 备份年龄、9 条规则（P1 增 BackupPartial/ServiceDown，P2 增 DiskPressure）+ 本地 `alert_hook`，**默认不启动**）；**OTel SDK 未引入**（部署层升级时再评估） |
-| 共享市场（P6-Sm） | Go market-core（Engine / Settler / AI Runner / Controller / Reconciler / Surveillance）+ PostgreSQL `market` schema + NATS JetStream（P5 必要基础能力）+ Redis；前端复用 Next.js / 图表 | 🟡 **S1 进行中（2026-12-24）**：S0（SPEC v5.1、73 条金向量、seam / 环境骨架）已完成；S1a 领域内核（`market/internal/domain`）与 S1b 撮合内核 / 确定性引擎（`market/internal/engine`）完成，SPEC v5.3、金向量 77 条，12,000+ 随机命令对账 0 差异、快照 / 日志重放一致；S1c（PG 持久化 / 引擎恢复 / 清算对账）起待做；前置 P5 必要基础能力（Go 基础服务 / 鉴权 / 迁移 / 基础可观测 / 可靠事件处理），不要求 P5 全部完成 |
+| 共享市场（P6-Sm） | Go market-core（Engine / Settler / AI Runner / Controller / Reconciler / Surveillance）+ PostgreSQL `market` schema + NATS JetStream（P5 必要基础能力）+ Redis；前端复用 Next.js / 图表 | 🟡 **S1 进行中（2026-12-24）**：S0（SPEC v5.1、73 条金向量、seam / 环境骨架）与 S1a 领域内核（`market/internal/domain`）/ S1b 撮合内核与确定性引擎（`market/internal/engine`）已完成；**S1c 持久化与引擎恢复完成**（`market/migrations/00002_market_core.sql` 完整 schema、`market/internal/marketpg` 准入 / 引擎宿主 / 清算 / Reconciler I1–I14 / 调整 / 投影重建 / Surveillance；真 PG 集成 + 子进程杀进程恢复 + 并发随机对账 0 差异）；SPEC v5.4；S1d（API / 鉴权 / WS / 赛季骨架）起待做；前置 P5 必要基础能力最小集仍需落地 |
 
 ## 三、关键设计决策
 
@@ -70,7 +70,7 @@
 
 ## 六、路线图
 
-阶段框架、DoD 与排期见 [PRD](docs/PRD.md) §2/§7；当前状态、验收读数与下一步见 [ROADMAP](ROADMAP.md)。P1–P3 已交付，P4-Sn S1–S9 已交付（`m-p1`–`m-p4`）；**P6-Sm 共享模拟市场 S1 进行中（S1a 领域内核、S1b 撮合内核与确定性引擎完成，SPEC v5.3；S1c 起待做）**；范围冻结暂缓；先收口遗留审计项并按阶段推进 P6-Sm。
+阶段框架、DoD 与排期见 [PRD](docs/PRD.md) §2/§7；当前状态、验收读数与下一步见 [ROADMAP](ROADMAP.md)。P1–P3 已交付，P4-Sn S1–S9 已交付（`m-p1`–`m-p4`）；**P6-Sm 共享模拟市场 S1 进行中（S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复完成，SPEC v5.4；S1d 起待做）**；范围冻结暂缓；先收口遗留审计项并按阶段推进 P6-Sm。
 
 ## 七、协作规则
 
@@ -83,7 +83,7 @@
 - **SPEC 版本编号**：主版本 = 阶段序号（P1 → `0`、P2 → `1`、P3 → `2`、P4 → `3`、P5 → `4`、P6 → `5`），次版本为整数计数器（`v0.10` 晚于 `v0.9`）。PRD 跨阶段，沿用自身编号
 - 遇到报错先查「踩坑记录」，解决后补记新坑
 - **会话收尾扫一遍对外文档里的「事实性表述」**（README / `docs/tutorials/` / 界面文案）：凡断言**当前状态**的句子（「当前是手动跑…」「已规划为 X」「不日更」）与**写死日期的例子**，都要与本次改动对一遍——过期的**事实**必须改，措辞风格不动；`docs/specs/` 与变更记录里那些**历史记录**（当时的设计依据）不改，只改仍然成立的表述。由头：2026-10-13 M2d 落地后，README 还写着「当前是手动跑、自动化已规划为 M2d」，被用户当场看出。**机检刻意不查这类**（`check_docs.py` 只查链接/环境变量/脚本引用）——它会逐版本漂移，查了只会变噪音源（M9 的结论）
-- 顺序：规划（已定稿）→ 本文 → PRD（v0.25；P6-Sm S1 进行中）→ SPEC（P1/P2/P3/P4-Sn 已交付；P6-Sm v5.3，逐阶段滚动）→ demo → 落地
+- 顺序：规划（已定稿）→ 本文 → PRD（v0.26；P6-Sm S1 进行中）→ SPEC（P1/P2/P3/P4-Sn 已交付；P6-Sm v5.4，逐阶段滚动）→ demo → 落地
 - 每个会话的执行计划写到 `docs/private/Pn-n/` 下的对应阶段目录（如 P1 的 T6 为 `docs/private/Pn-n/P1-Tn/P1-T6.md`），与该功能的过程文档（design brief 等）同目录，文件名带功能 ID
 - 文档风格：文档只记职责内内容；注解/内部信息进 auto-memory 或聊天框说明
 - 优先级内部用语：必做/可延/可砍，禁用 P0/P1/P2（与阶段代号混淆）

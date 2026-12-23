@@ -68,7 +68,7 @@ QuantSage/
 └── docker-compose.yml            # 默认基础设施 + observability（Langfuse）+ monitoring（S8）profile
 ```
 
-**P6-Sm 增补（S0 完成；S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎已落地）**：`market/` 已建 S0 骨架、`internal/domain` 纯 Go 领域内核（规则 / 状态机 / 收益 / 复式账本 / 预留 / FIFO 结算 / 调整，订单级累计费用与卖单费用兜底）与 `internal/engine` 匹配 / 确定性引擎（价格时间优先连续订单簿、开盘 / 收盘集合竞价、`cancel_passive`、市价转 IOC、日志 seq / 快照 / `state_hash` / 重放、同进程账本集成）；金向量 77 条 Go 对拍通过；PG 持久化（`market` schema）、引擎命令队列 / lease / 清算 / 对账、API / WS、前端共享市场页面（交易终端 / 排行 / 历史赛季 / 管理）与生产 compose 服务在 S1c–S1e 实现；现有 `backend/` / `frontend/` / `public` 表结构不改写。契约见 [P6-Sm SPEC](specs/P6-Sm.md)。
+**P6-Sm 增补（S0 完成；S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复已落地）**：`market/` 已建 S0 骨架、`internal/domain` 纯 Go 领域内核（规则 / 状态机 / 收益 / 复式账本 / 预留 / FIFO 结算 / 调整，订单级累计费用与卖单费用兜底）、`internal/engine` 匹配 / 确定性引擎（价格时间优先连续订单簿、开盘 / 收盘集合竞价、`cancel_passive`、市价转 IOC、日志 seq / 快照 / `state_hash` / 重放）与 `internal/marketpg` 持久化层（完整 `market` schema 迁移、PG 准入 / 撤单、EngineHost 命令队列 / journal / 快照 / lease fencing / 恢复、幂等 Settler、Reconciler I1–I14、调整请求 / 投影重建 / 审计、基础 Surveillance 与真 PG 集成测试）；金向量 77 条 Go 对拍通过；API / WS、前端共享市场页面（交易终端 / 排行 / 历史赛季 / 管理）与生产 compose 服务在 S1d–S1e 实现；现有 `backend/` / `frontend/` / `public` 表结构不改写。契约见 [P6-Sm SPEC](specs/P6-Sm.md)。
 
 `data/`（行情分片与事件语料）与 `.tools/`（小石 CLI/MCP）**不入 Git**——量大且可重新下载，
 取数命令见 README「数据来源与复现边界」。

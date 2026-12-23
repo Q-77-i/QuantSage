@@ -535,30 +535,58 @@ func (l *Ledger) SettleTrade(txID, idem string, trade TradeFill) (*SettleResult,
 	}, nil
 }
 
-// nextOrderFeeState advances an order's cumulative fee state by one fill and
-// returns the incremental fees allocated to that fill (SPEC v5.3).
-func nextOrderFeeState(side Side, prev orderFeeState, tradeGrossCents int64) (orderFeeState, Fees, error) {
+// OrderFeeState is an order's cumulative filled notional and fees already
+// assessed, used to allocate order-level fees incrementally across fills.
+type OrderFeeState struct {
+	FilledGrossCents int64
+	CommissionCents  int64
+	StampTaxCents    int64
+}
+
+// AdvanceOrderFees advances an order's cumulative fee state by one fill and
+// returns the incremental fees allocated to that fill (SPEC v5.3). The S1c
+// settler uses it when rebuilding incremental fees from settled fills.
+func AdvanceOrderFees(side Side, prev OrderFeeState, tradeGrossCents int64) (OrderFeeState, Fees, error) {
+	if tradeGrossCents <= 0 {
+		return OrderFeeState{}, Fees{}, fmt.Errorf("trade gross must be positive")
+	}
 	cumGross, err := checkedAdd(prev.FilledGrossCents, tradeGrossCents)
 	if err != nil {
-		return orderFeeState{}, Fees{}, err
+		return OrderFeeState{}, Fees{}, err
 	}
 	target, err := orderFeesForGross(side, cumGross)
 	if err != nil {
-		return orderFeeState{}, Fees{}, err
+		return OrderFeeState{}, Fees{}, err
 	}
 	if target.CommissionCents < prev.CommissionCents || target.StampTaxCents < prev.StampTaxCents {
-		return orderFeeState{}, Fees{}, fmt.Errorf("order cumulative fees decreased for %s", side)
+		return OrderFeeState{}, Fees{}, fmt.Errorf("order cumulative fees decreased for %s", side)
 	}
 	incremental := Fees{
 		GrossCents:      tradeGrossCents,
 		CommissionCents: target.CommissionCents - prev.CommissionCents,
 		StampTaxCents:   target.StampTaxCents - prev.StampTaxCents,
 	}
-	return orderFeeState{
+	return OrderFeeState{
 		FilledGrossCents: cumGross,
 		CommissionCents:  target.CommissionCents,
 		StampTaxCents:    target.StampTaxCents,
 	}, incremental, nil
+}
+
+func nextOrderFeeState(side Side, prev orderFeeState, tradeGrossCents int64) (orderFeeState, Fees, error) {
+	next, inc, err := AdvanceOrderFees(side, OrderFeeState{
+		FilledGrossCents: prev.FilledGrossCents,
+		CommissionCents:  prev.CommissionCents,
+		StampTaxCents:    prev.StampTaxCents,
+	}, tradeGrossCents)
+	if err != nil {
+		return orderFeeState{}, Fees{}, err
+	}
+	return orderFeeState{
+		FilledGrossCents: next.FilledGrossCents,
+		CommissionCents:  next.CommissionCents,
+		StampTaxCents:    next.StampTaxCents,
+	}, inc, nil
 }
 
 func proportional(total, part, whole int64) (int64, error) {
