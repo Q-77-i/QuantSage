@@ -141,6 +141,23 @@ func (s *Service) ApplyAdjustment(ctx context.Context, req AdjustmentRequest) (A
 	if req.ActorUserID != 0 {
 		requestedBy = req.ActorUserID
 	}
+	// Ensure the system / participant ledger accounts referenced by the
+	// adjustment request exist before inserting the request row (FK check).
+	if err := ensureSystemAccounts(ctx, tx, req.MarketID); err != nil {
+		return AdjustmentOutcome{}, err
+	}
+	if req.AssetType == "STOCK" {
+		if _, err := ensureSecuritiesIssuer(ctx, tx, req.MarketID, req.Symbol); err != nil {
+			return AdjustmentOutcome{}, err
+		}
+		if _, _, err := ensureParticipantLedgerAccounts(ctx, tx, req.MarketID, req.TargetAccountID, req.Symbol); err != nil {
+			return AdjustmentOutcome{}, err
+		}
+	} else {
+		if _, _, err := ensureParticipantLedgerAccounts(ctx, tx, req.MarketID, req.TargetAccountID); err != nil {
+			return AdjustmentOutcome{}, err
+		}
+	}
 	// Reserve the idempotency key before touching balances.
 	var insertedID string
 	err = tx.QueryRow(ctx, `
@@ -186,22 +203,6 @@ func (s *Service) ApplyAdjustment(ctx context.Context, req AdjustmentRequest) (A
 	}
 	if !accountExists {
 		return AdjustmentOutcome{}, fmt.Errorf("%w: account %s", ErrNotFound, req.TargetAccountID)
-	}
-	if err := ensureSystemAccounts(ctx, tx, req.MarketID); err != nil {
-		return AdjustmentOutcome{}, err
-	}
-	if req.AssetType == "STOCK" {
-		if _, err := ensureSecuritiesIssuer(ctx, tx, req.MarketID, req.Symbol); err != nil {
-			return AdjustmentOutcome{}, err
-		}
-		_, _, err := ensureParticipantLedgerAccounts(ctx, tx, req.MarketID, req.TargetAccountID, req.Symbol)
-		if err != nil {
-			return AdjustmentOutcome{}, err
-		}
-	} else {
-		if _, _, err := ensureParticipantLedgerAccounts(ctx, tx, req.MarketID, req.TargetAccountID); err != nil {
-			return AdjustmentOutcome{}, err
-		}
 	}
 	accounts, err := lockLedgerAccounts(ctx, tx, []string{targetLedger, contraLedger})
 	if err != nil {

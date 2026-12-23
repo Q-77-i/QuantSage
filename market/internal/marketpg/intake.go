@@ -698,17 +698,31 @@ func (s *Service) SetPhase(ctx context.Context, marketID string, phase engine.Ph
 func (s *Service) HaltSymbol(ctx context.Context, marketID, symbol, reason string) error {
 	return s.setSymbolStatus(ctx, marketID, symbol, "halted", reason, engine.Command{
 		Type: engine.CommandHaltSymbol, Symbol: symbol,
-	})
+	}, "", nil, "")
+}
+
+// HaltSymbolAudited is HaltSymbol with an admin audit row in the same transaction.
+func (s *Service) HaltSymbolAudited(ctx context.Context, marketID, symbol, reason string, actorUserID int64, requestID string) error {
+	return s.setSymbolStatus(ctx, marketID, symbol, "halted", reason, engine.Command{
+		Type: engine.CommandHaltSymbol, Symbol: symbol,
+	}, "SYMBOL_HALTED", &actorUserID, requestID)
 }
 
 // ResumeSymbol marks a symbol active and enqueues RESUME_SYMBOL on its shard.
 func (s *Service) ResumeSymbol(ctx context.Context, marketID, symbol string) error {
 	return s.setSymbolStatus(ctx, marketID, symbol, "active", "", engine.Command{
 		Type: engine.CommandResumeSymbol, Symbol: symbol,
-	})
+	}, "", nil, "")
 }
 
-func (s *Service) setSymbolStatus(ctx context.Context, marketID, symbol, status, reason string, cmd engine.Command) error {
+// ResumeSymbolAudited is ResumeSymbol with an admin audit row.
+func (s *Service) ResumeSymbolAudited(ctx context.Context, marketID, symbol string, actorUserID int64, requestID string) error {
+	return s.setSymbolStatus(ctx, marketID, symbol, "active", "", engine.Command{
+		Type: engine.CommandResumeSymbol, Symbol: symbol,
+	}, "SYMBOL_RESUMED", &actorUserID, requestID)
+}
+
+func (s *Service) setSymbolStatus(ctx context.Context, marketID, symbol, status, reason string, cmd engine.Command, auditAction string, actorUserID *int64, requestID string) error {
 	if _, err := UUIDString(marketID); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 	}
@@ -754,6 +768,13 @@ func (s *Service) setSymbolStatus(ctx context.Context, marketID, symbol, status,
 	}
 	if err := enqueueEngineCommandTx(ctx, tx, marketID, shardID, cmd); err != nil {
 		return err
+	}
+	if auditAction != "" {
+		if err := insertAudit(ctx, tx, marketID, actorUserID, auditAction, "symbol", symbol, requestID, reason, map[string]any{
+			"symbol": symbol, "status": status, "reason": reason,
+		}); err != nil {
+			return err
+		}
 	}
 	return tx.Commit(ctx)
 }

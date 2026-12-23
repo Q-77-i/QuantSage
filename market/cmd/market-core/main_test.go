@@ -21,13 +21,28 @@ func TestRunVersion(t *testing.T) {
 
 func TestRunRoleSkeleton(t *testing.T) {
 	for _, role := range roles {
+		if role == "api" {
+			continue
+		}
 		var out, errBuf bytes.Buffer
 		if code := run([]string{role}, &out, &errBuf); code != 0 {
 			t.Fatalf("role %s exit code = %d, want 0", role, code)
 		}
-		if !strings.Contains(out.String(), "skeleton only (S0)") {
+		if !strings.Contains(out.String(), "skeleton only") {
 			t.Fatalf("role %s output = %q", role, out.String())
 		}
+	}
+}
+
+func TestRunAPIRoleRequiresEnv(t *testing.T) {
+	t.Setenv("MARKET_DATABASE_URL", "")
+	t.Setenv("JWT_SECRET", "")
+	var out, errBuf bytes.Buffer
+	if code := run([]string{"api"}, &out, &errBuf); code != 2 {
+		t.Fatalf("api without env exit code = %d, want 2", code)
+	}
+	if !strings.Contains(errBuf.String(), "MARKET_DATABASE_URL is required") {
+		t.Fatalf("api stderr = %q", errBuf.String())
 	}
 }
 
