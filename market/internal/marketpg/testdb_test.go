@@ -80,8 +80,8 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("migration version: %v", err)
 	}
-	if version != 3 {
-		t.Fatalf("version = %d want 3", version)
+	if version != 4 {
+		t.Fatalf("version = %d want 4", version)
 	}
 	// Running again must be a no-op (no new migrations).
 	applied, err := Migrate(ctx, pool)
@@ -98,7 +98,7 @@ func TestMigrateIsIdempotentAndCreatesSchema(t *testing.T) {
 		"settled_events", "engine_commands", "engine_journal", "engine_snapshots", "shard_leases",
 		"adjustment_requests", "admin_audit", "reconciliation_runs", "reconciliation_breaks",
 		"surveillance_daily", "surveillance_alerts", "season_settlements", "leaderboard_snapshots",
-		"account_equity_daily",
+		"account_equity_daily", "ai_runner_state",
 	}
 	for _, table := range tables {
 		var exists bool

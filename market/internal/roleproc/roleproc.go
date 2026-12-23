@@ -33,6 +33,8 @@ func Run(ctx context.Context, role string, stdout, stderr io.Writer) int {
 		return runController(ctx, stdout, stderr)
 	case "reconciler":
 		return runReconciler(ctx, stdout, stderr)
+	case "ai":
+		return runAI(ctx, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown role %q\n", role)
 		return 2

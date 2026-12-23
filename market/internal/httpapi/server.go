@@ -231,6 +231,8 @@ func toAPIError(err error) *apiError {
 		return &apiError{Status: 409, Code: "ACCOUNT_NOT_JOINED", Message: "尚未加入本赛季，请先开户"}
 	case errors.Is(err, marketpg.ErrStrategyBindingConflict):
 		return &apiError{Status: 409, Code: "STRATEGY_BINDING_CONFLICT", Message: "该账户已有不同的活跃策略绑定"}
+	case errors.Is(err, marketpg.ErrAIPopulationConflict):
+		return &apiError{Status: 409, Code: "AI_POPULATION_CONFLICT", Message: "AI 人群配置版本冲突，请刷新后重试"}
 	case errors.Is(err, marketpg.ErrSeasonNotSettled):
 		return &apiError{Status: 409, Code: "SEASON_NOT_SETTLED", Message: "赛季尚未结算"}
 	case errors.Is(err, marketpg.ErrNotFound):

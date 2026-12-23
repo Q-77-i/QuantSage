@@ -267,6 +267,7 @@ func (s *Server) dispatchMarket(w http.ResponseWriter, r *http.Request, rest []s
 func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest []string) {
 	get := r.Method == http.MethodGet
 	post := r.Method == http.MethodPost
+	put := r.Method == http.MethodPut
 	if len(rest) == 1 && rest[0] == "markets" {
 		if !post {
 			methodNotAllowed(w, r)
@@ -351,6 +352,20 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest []st
 		case "surveillance":
 			if get {
 				s.serve(w, r2, true, "GET /api/v1/admin/market/markets/{id}/surveillance", s.handleSurveillance)
+				return
+			}
+		case "ai-population":
+			if get {
+				s.serve(w, r2, true, "GET /api/v1/admin/market/markets/{id}/ai-population", s.handleGetAIPopulation)
+				return
+			}
+			if put {
+				s.serve(w, r2, true, "PUT /api/v1/admin/market/markets/{id}/ai-population", s.handlePutAIPopulation)
+				return
+			}
+		case "ai-participants":
+			if get {
+				s.serve(w, r2, true, "GET /api/v1/admin/market/markets/{id}/ai-participants", s.handleListAIParticipants)
 				return
 			}
 		case "engine-status":

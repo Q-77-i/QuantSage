@@ -190,6 +190,45 @@ func (s *Server) handleArchiveSeason(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+func (s *Server) handleGetAIPopulation(w http.ResponseWriter, r *http.Request) {
+	state, err := s.svc.GetAIPopulation(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, state)
+}
+
+type aiPopulationBody struct {
+	Version int                           `json:"version"`
+	Targets []marketpg.AIPopulationTarget `json:"targets"`
+	Note    string                        `json:"note"`
+}
+
+func (s *Server) handlePutAIPopulation(w http.ResponseWriter, r *http.Request) {
+	u := currentUser(r)
+	var body aiPopulationBody
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	state, err := s.svc.PutAIPopulation(r.Context(), r.PathValue("id"), body.Version, body.Targets,
+		body.Note, u.ID, requestIDFromContext(r.Context()))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, state)
+}
+
+func (s *Server) handleListAIParticipants(w http.ResponseWriter, r *http.Request) {
+	items, err := s.svc.ListAIParticipants(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, map[string]any{"market_id": r.PathValue("id"), "items": items})
+}
+
 type haltBody struct {
 	Reason string `json:"reason"`
 }

@@ -288,6 +288,9 @@ func (s *Service) AdvanceTradingDay(ctx context.Context, marketID string, actorU
 		WHERE market_id=$1 AND trade_date=$2`, uuidParam(marketID), pgDateParam(nextDate)); err != nil {
 		return NextDayResult{}, err
 	}
+	if _, err := s.applyAIPopulationAtBoundaryTx(ctx, tx, marketID, nextDate, actorUserID, requestID); err != nil {
+		return NextDayResult{}, err
+	}
 	for _, shard := range shardIDs {
 		if err := enqueueEngineCommandTx(ctx, tx, marketID, shard, engine.Command{
 			Type: engine.CommandNewDay, TradeDate: domain.Date(nextDate), Symbols: shardSymbols[shard],

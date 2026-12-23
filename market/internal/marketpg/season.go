@@ -484,6 +484,10 @@ func (s *Service) OpenMarket(ctx context.Context, marketID, phase string, actorU
 		WHERE market_id=$1 AND trade_date=$2`, uuidParam(marketID), pgDateParam(tradeDate), phase); err != nil {
 		return MarketStateView{}, err
 	}
+	aiRes, err := s.applyAIPopulationAtBoundaryTx(ctx, tx, marketID, tradeDate, actorUserID, requestID)
+	if err != nil {
+		return MarketStateView{}, err
+	}
 	shards, err := enqueuePhaseTx(ctx, tx, s, marketID, engine.Phase(phase))
 	if err != nil {
 		return MarketStateView{}, err
@@ -491,6 +495,7 @@ func (s *Service) OpenMarket(ctx context.Context, marketID, phase string, actorU
 	actor := actorUserID
 	if err := insertAudit(ctx, tx, marketID, &actor, "MARKET_OPENED", "market", marketID, requestID, "", map[string]any{
 		"status": newStatus, "phase": phase, "trade_date": tradeDate, "shards": shards,
+		"ai_created": aiRes.Created, "ai_retired": aiRes.Retired,
 	}); err != nil {
 		return MarketStateView{}, err
 	}

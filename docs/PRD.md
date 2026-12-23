@@ -2,7 +2,7 @@
 
 > 文档链：规划报告（调研底稿，docs/private/）→ CLAUDE.md（定稿摘要）→ 本文（需求）→ SPEC（P1/P2/P3/P4-Sn 已交付；P6-Sm S2 进行中（S2a 已完成），逐阶段滚动）→ 代码
 >
-> 版本 v0.29 ｜ 2026-12-24 ｜ 状态：P3 已通过；P4-Sn S1–S9 已交付；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离已完成；S2b–S2e 待做）**；**范围冻结暂缓**——先收口遗留问题（系统性遗留审计未清零），冻结草案见 [ROADMAP](../ROADMAP.md)。版本变更逐条见 §8。
+> 版本 v0.30 ｜ 2026-12-24 ｜ 状态：P3 已通过；P4-Sn S1–S9 已交付；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置已完成；S2c–S2e 待做）**；**范围冻结暂缓**——先收口遗留问题（系统性遗留审计未清零），冻结草案见 [ROADMAP](../ROADMAP.md)。版本变更逐条见 §8。
 >
 > **本文只回答「做什么、为什么、验收标准」。** 技术实现、实测读数与口径订正的依据见 [SPEC](specs/)；当前状态见 [ROADMAP](../ROADMAP.md)。
 
@@ -17,7 +17,7 @@
 - 把 MCP、金融新闻 RAG 与回测放在同一条链路上：检索结果带 `available_at`，回测按它设卡
 - `available_at` PIT 约束：回测到第 T 天时，Agent 只能检索 `available_at <= T` 的新闻，在事件语料层约束前视偏差
 - 核心证据：同一策略「允许未来信息 vs PIT 约束」各跑一次，量化两口径差异（PIT 约束使回测看不到当时还拿不到的信息；差异方向不预设，如实呈现）
-- P6 扩展（S0–S1 已完成，S2 进行中：S2a 已完成）：多个真人与零 LLM 成本 AI 参与者进入同一全局模拟市场，共享订单簿、撮合与流动性，形成「策略研究 → 回测验证 → 共享市场交易 → 赛季结算 / 复盘排行」的业务闭环；技术规格见 [P6-Sm SPEC](specs/P6-Sm.md)
+- P6 扩展（S0–S1 已完成，S2 进行中：S2a / S2b 已完成）：多个真人与零 LLM 成本 AI 参与者进入同一全局模拟市场，共享订单簿、撮合与流动性，形成「策略研究 → 回测验证 → 共享市场交易 → 赛季结算 / 复盘排行」的业务闭环；技术规格见 [P6-Sm SPEC](specs/P6-Sm.md)
 
 ### 1.2 目标用户与核心场景
 
@@ -308,7 +308,7 @@
 
 ### 2.5 P6-Sm · 多人机共享模拟金融市场
 
-> 状态：**S0 契约与金向量与 S1 单市场正确性闭环已完成（S1a–S1e）；S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离已完成；S2b–S2e 待做）**（2026-12-24 立项；技术规格见 [P6-Sm SPEC](specs/P6-Sm.md) v5.7；S0 金向量 73 条，S1b 状态机扩展至 77 条；Go 服务、`market` schema、真 PG 准入 / 引擎恢复 / 清算 / 对账 / 调整 / 基础监控、复用现有会话的登录鉴权、REST / WebSocket / 赛季骨架、`/market` 最小交易终端、本地多进程故障演练、跨日 `NEW_DAY` / T+1 解锁 / `next-day` / 日终 `turnover`·`win_rate`·`sharpe` / `settle` 不可变报告 + 排行榜快照 + 规范 JSON hash / `archive` / 多赛季同 shard 隔离 / 可选压缩时钟均已落地）。**前置**：不要求 P5 全部完成，先完成 P5 必要基础能力——Go 基础服务、鉴权（复用用户 / JWT / 角色）、数据库迁移、基础可观测性、可靠事件处理（outbox / 重试 / 幂等；NATS 可单节点起步）。
+> 状态：**S0 契约与金向量与 S1 单市场正确性闭环已完成（S1a–S1e）；S2 进行中（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置已完成；S2c–S2e 待做）**（2026-12-24 立项；技术规格见 [P6-Sm SPEC](specs/P6-Sm.md) v5.8；S0 金向量 73 条，S1b 状态机扩展至 77 条；Go 服务、`market` schema、真 PG 准入 / 引擎恢复 / 清算 / 对账 / 调整 / 基础监控、复用现有会话的登录鉴权、REST / WebSocket / 赛季骨架、`/market` 最小交易终端、本地多进程故障演练、跨日 `NEW_DAY` / T+1 解锁 / `next-day` / 日终 `turnover`·`win_rate`·`sharpe` / `settle` 不可变报告 + 排行榜快照 + 规范 JSON hash / `archive` / 多赛季同 shard 隔离 / 可选压缩时钟、AI 六风格 × 五身份规则包 / 做市 / 确定性种子 / 动态人群边界注资与退休 / 公开数据隔离 / `market-core ai` 角色均已落地）。**前置**：不要求 P5 全部完成，先完成 P5 必要基础能力——Go 基础服务、鉴权（复用用户 / JWT / 角色）、数据库迁移、基础可观测性、可靠事件处理（outbox / 重试 / 幂等；NATS 可单节点起步）。
 
 **定位与业务闭环**：在现有研究、回测、策略版本、个人模拟盘之上，新增**多人机共享模拟市场**：多个真人用户与零 LLM 成本的 AI 参与者进入同一个模拟 A 股市场，共享订单簿、撮合与流动性，交易行为相互影响；用户从「研究策略 → 回测验证 → 进入共享市场交易 → 赛季结算 / 复盘排行」完成闭环。这是模拟市场，不是实盘，不接真实资金，不构成投资建议。
 
@@ -456,6 +456,7 @@
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-24 | v0.30 | **P6-Sm S2b 完成（S2 进行中，S2c–S2e 待做）**：迁移 `00004_market_s2b.sql`（`ai_population_config.applied_version/applied_at`、`ai_runner_state`）；新增 `market/internal/ai` 纯 Go 规则包（六风格 × 五身份、指标、确定性 SHA-256 种子 + splitmix64、做市双边报价 / 库存偏斜 / 撤单替换、`s2b-baseline` 基线配置、零 LLM / 无 DB / 无网络 import 测试）；`GET/PUT .../ai-population`（版本乐观锁 409 `AI_POPULATION_CONFLICT`、审计）与 `GET .../ai-participants`（管理员，含 seed / config）；`OpenMarket` / `AdvanceTradingDay` 边界生效（`genesis_funding` 注资、做市商 `initial_allocation` 初始库存与批次、退休保留资金持仓并撤未成交、编号稳定、审计）；`AIPublicView` 公开数据隔离；`AIRunner` + `market-core ai` 角色（`continuous` 阶段、`decision_seq` 持久化、确定性 `client_order_id`、统一准入 / 费率 / 清算）；测试覆盖确定性重放、30 组合法意图、做市报价 / 库存 / 撤单、信息隔离、边界注资与退休、AI 成交对账、角色进程重启幂等与 `-race`；SPEC v5.8。 |
 | 2026-12-24 | v0.29 | **P6-Sm S2a 完成（S2 进行中，S2b–S2e 待做）**：迁移 `00003_market_s2a.sql`（引擎日志 / 快照 / 租约复合键、`markets.phase_started_at`、`position_lots.unlocked_qty`、`trades.sell_realized_pnl`、`NEW_DAY` 命令）；引擎 `NEW_DAY` 跨日重置 / 快照只含当日订单；`AdvanceTradingDay` + `POST .../markets/{id}/next-day`（次日前收 / 涨跌停、T+1 解锁 `unlock_t1`、幂等重放）；日终冻结 `turnover`（成交额）/ `win_rate`（卖出实现盈亏）/ `sharpe`（日净值收益）口径并写入；`POST .../settle`（`season_close` 赛季专项对账、不可变报告 + `LeaderboardSnapshot` + 规范 JSON `report_hash`、幂等、失败 409 `SEASON_SETTLEMENT_FAILED` 不置 settled）；`POST .../archive`；已结算 / 已归档榜单读快照、`me/seasons` 增 `settlement_id`、已结算 / 已归档拒绝调整；Controller 可选 `rules.clock` 压缩时钟；多赛季同 `shard_id` 隔离；SPEC v5.7。 |
 | 2026-12-24 | v0.28 | **P6-Sm S1e 完成，S1 全部完成（S2 待启动）**：`market-core` 本地多进程角色（`api` / `engine` / `settler` / `controller` / `reconciler`）与日终收盘拆分（请求 → 引擎 / 清算 drain → controller 幂等定稿 / 崩溃恢复；API 远程等待 controller）；`Migrate` advisory lock 修复多角色并发启动；前端新增 `/market` 最小交易终端（赛季 / 加入 / 账户摘要 / 标的 / 订单簿 / 成交 / 委托 / 撤单 / 持仓 / 订单 / 成交明细 / 资金流水，WebSocket + 轮询兜底，CSP 8090 放行）；真 PG 多进程故障演练（5 进程、SIGKILL engine / settler / API 恢复与远程收盘对账 0 差异、`-race` 通过）；Playwright 真实浏览器完成加入 / 买入 / 撤单 / 卖出 / 费用 / 持仓 / 流水 / 账户核对；S1 验收记录输出至私有文档；SPEC v5.6。 |
 | 2026-12-24 | v0.27 | **P6-Sm S1d API / 鉴权 / WS / 赛季骨架完成**：`market/internal/httpapi` 落地登录鉴权（复用 `qs_session` JWT / `public.users.token_version` / `role`、403/404 口径）、§6.2 全部登录用户端点与 §6.4 S1d 管理端点（创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与冻结字段、停牌、调整请求、投影重建、对账、监控、引擎状态）、WebSocket 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、基础可观测（request_id / JSON 日志 / CORS / 健康检查 / `/metrics`）；`market/internal/marketpg` 增加赛季骨架读写模型与 `LocalWorker`；真 PG HTTP seam 测试覆盖未登录 401、越权 404、同键同体 200 / 异体 409、调整审计、费用示例 15,003,750 分、日终收盘对账与 WS 快照增量；SPEC v5.5；S1e 最小前端 + 本地多进程故障恢复待做。 |
