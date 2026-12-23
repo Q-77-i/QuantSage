@@ -288,7 +288,7 @@ def test_plan_days_trailing_window_is_calendar_days() -> None:
 
 def test_plan_days_rejects_beyond_calendar_coverage() -> None:
     with pytest.raises(Exception, match="超出冻结日历覆盖"):
-        runner.plan_days(date(2027, 6, 1), trailing=1)
+        runner.plan_days(date(2028, 6, 1), trailing=1)
 
 
 # ── 幂等与编排 ────────────────────────────────────────────

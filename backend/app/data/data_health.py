@@ -642,8 +642,9 @@ def check_x1_calendar_runway(con, data_dir) -> Check:
         title=f"日历余量 {runway} 天",
         detail=(
             f"冻结日历 {first} → {last}，余量 {runway} 天（阈值 {CALENDAR_RUNWAY_WARN_DAYS} 天，"
-            f"基线 {BASELINE['calendar_runway_days']} 天）。余量耗尽的出路是**升级 "
-            "exchange_calendars 后重跑 scripts/generate_calendar.py**——上界受库的假期记录限制"
+            f"基线 {BASELINE['calendar_runway_days']} 天）。余量耗尽的出路是**按交易所"
+            "当年休市通知补录后重跑 scripts/generate_calendar.py**——上界受官方已公布"
+            "休市安排限制"
         ),
         data={"first": str(first), "last": str(last), "runway_days": runway},
     )

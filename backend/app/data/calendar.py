@@ -62,7 +62,7 @@ def runway_note(today: date | None = None) -> str:
         return ""
     return (
         f"⚠ 冻结日历余量仅 {days} 天（阈值 {RUNWAY_WARN_DAYS}，止于 {coverage()[1]}）："
-        "到期 CalendarOutOfRange 会硬停 ETL 与回测；出路是升级 exchange_calendars 后"
+        "到期 CalendarOutOfRange 会硬停 ETL 与回测；出路是按交易所当年休市通知补录后"
         "重跑 scripts/generate_calendar.py"
     )
 

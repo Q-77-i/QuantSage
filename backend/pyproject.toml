@@ -53,7 +53,9 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "exchange-calendars>=4.13.2",
+    # 4.13.4（2026-11-29）的 XSHG 假期仍止于 2026 年；2027 工作日休市日由生成脚本
+    # 按上交所上证函〔2026〕4229号补充（见 scripts/generate_calendar.py）。
+    "exchange-calendars>=4.13.4",
     "pytest~=9.1.1",
     "pytest-asyncio~=1.4.0",
     # E7b：覆盖率（CI 里是闸门，`--cov-fail-under`）。与 ruff 同理精确 pin——
