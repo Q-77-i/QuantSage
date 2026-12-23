@@ -685,11 +685,10 @@ func (s *Service) togglePause(ctx context.Context, marketID string, actorUserID 
 	return s.loadMarketStateTx(ctx, s.Pool, marketID)
 }
 
-// CloseMarketDay performs the daily close: enqueue closed phase + expire-day
-// commands, drain engine / settler when a drain function is given, write
-// account equity snapshots, mark the trading day closed, run surveillance and
-// reconciliation, and freeze the season on the last trading day.
-func (s *Service) CloseMarketDay(ctx context.Context, marketID string, actorUserID int64, requestID string, drain DrainFunc) (CloseDayResult, error) {
+// RequestCloseDay marks the market closed and enqueues SESSION_PHASE(closed)
+// plus EXPIRE_DAY for every shard. Engine / settler workers drain the queue and
+// the controller (or CloseMarketDay in local mode) finalizes the day.
+func (s *Service) RequestCloseDay(ctx context.Context, marketID string, actorUserID int64, requestID string) (CloseDayResult, error) {
 	if _, err := UUIDString(marketID); err != nil {
 		return CloseDayResult{}, fmt.Errorf("%w: %v", ErrInvalidRequest, err)
 	}
@@ -776,8 +775,11 @@ func (s *Service) CloseMarketDay(ctx context.Context, marketID string, actorUser
 			uuidParam(marketID), pgDateParam(tradeDate)); err != nil {
 			return CloseDayResult{}, err
 		}
-		actor := actorUserID
-		if err := insertAudit(ctx, tx, marketID, &actor, "DAY_CLOSE_REQUESTED", "market", marketID, requestID, "", map[string]any{
+		var actorPtr *int64
+		if actorUserID != 0 {
+			actorPtr = &actorUserID
+		}
+		if err := insertAudit(ctx, tx, marketID, actorPtr, "DAY_CLOSE_REQUESTED", "market", marketID, requestID, "", map[string]any{
 			"trade_date": tradeDate, "is_last_day": isLast, "shards": len(shards), "status": newStatus,
 		}); err != nil {
 			return CloseDayResult{}, err
@@ -798,31 +800,26 @@ func (s *Service) CloseMarketDay(ctx context.Context, marketID string, actorUser
 	if err := tx.Commit(ctx); err != nil {
 		return CloseDayResult{}, err
 	}
+	return result, nil
+}
+
+// CloseMarketDay performs the full single-process daily close: request the
+// close, drain engine / settler when a drain function is supplied, then
+// finalize with surveillance and reconciliation.
+func (s *Service) CloseMarketDay(ctx context.Context, marketID string, actorUserID int64, requestID string, drain DrainFunc) (CloseDayResult, error) {
+	result, err := s.RequestCloseDay(ctx, marketID, actorUserID, requestID)
+	if err != nil {
+		return result, err
+	}
+	if result.Replayed {
+		return result, nil
+	}
 	if drain != nil {
 		if err := drain(ctx, marketID); err != nil {
 			return result, err
 		}
 	}
-	final, err := s.finalizeDayClose(ctx, marketID, actorUserID, requestID, isLast)
-	if err != nil {
-		return result, err
-	}
-	if final.Replayed {
-		return final, nil
-	}
-	var alerts int
-	if report, err := NewSurveillance(s.Pool).Run(ctx, marketID, final.TradeDate, nil); err != nil {
-		return final, err
-	} else {
-		alerts = report.AlertCount
-	}
-	rec, err := NewReconciler(s.Pool).Run(ctx, marketID, final.TradeDate, "daily", fmt.Sprintf("close:%d", actorUserID))
-	if err != nil {
-		return final, err
-	}
-	final.Reconciliation = &rec
-	final.SurveillanceAlertCount = alerts
-	return final, nil
+	return s.finalizeAndFinishDay(ctx, marketID, actorUserID, requestID, fmt.Sprintf("close:%d", actorUserID))
 }
 
 func (s *Service) latestReconciliationForDay(ctx context.Context, marketID, tradeDate string) (ReconcileResult, error) {
@@ -844,7 +841,7 @@ func (s *Service) latestReconciliationForDay(ctx context.Context, marketID, trad
 	return res, nil
 }
 
-func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUserID int64, requestID string, isLast bool) (CloseDayResult, error) {
+func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUserID int64, requestID string) (CloseDayResult, error) {
 	tx, err := beginTx(ctx, s.Pool)
 	if err != nil {
 		return CloseDayResult{}, err
@@ -857,7 +854,13 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 		SELECT status, phase, phase_seq, trade_date::text, end_date::text, freezing_at
 		FROM market.markets WHERE id=$1 FOR UPDATE`, uuidParam(marketID)).Scan(
 		&status, &phase, &phaseSeq, &tradeDate, &endDate, &freezing); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return CloseDayResult{}, fmt.Errorf("%w: market %s", ErrNotFound, marketID)
+		}
 		return CloseDayResult{}, err
+	}
+	if phase != string(engine.PhaseClosed) {
+		return CloseDayResult{}, fmt.Errorf("%w: market phase %s is not closed", ErrClosePending, phase)
 	}
 	var dayStatus string
 	if err := tx.QueryRow(ctx, `
@@ -865,6 +868,13 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 		uuidParam(marketID), pgDateParam(tradeDate)).Scan(&dayStatus); err != nil {
 		return CloseDayResult{}, err
 	}
+	var maxDate string
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(MAX(trade_date)::text, '') FROM market.trading_days WHERE market_id=$1`,
+		uuidParam(marketID)).Scan(&maxDate); err != nil {
+		return CloseDayResult{}, err
+	}
+	isLast := tradeDate >= endDate || (maxDate != "" && tradeDate >= maxDate)
 	result := CloseDayResult{
 		MarketID: marketID, TradeDate: tradeDate, Status: status, Phase: phase,
 		PhaseSeq: phaseSeq, IsLastDay: isLast, FreezingAt: tsPtr(freezing),
@@ -1131,8 +1141,11 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 			return CloseDayResult{}, err
 		}
 	}
-	actor := actorUserID
-	if err := insertAudit(ctx, tx, marketID, &actor, "MARKET_DAY_CLOSED", "market", marketID, requestID, "", map[string]any{
+	var actorPtr *int64
+	if actorUserID != 0 {
+		actorPtr = &actorUserID
+	}
+	if err := insertAudit(ctx, tx, marketID, actorPtr, "MARKET_DAY_CLOSED", "market", marketID, requestID, "", map[string]any{
 		"trade_date": tradeDate, "is_last_day": isLast, "accounts": len(accounts), "equity_rows": eqRows, "status": newStatus,
 	}); err != nil {
 		return CloseDayResult{}, err
@@ -1149,6 +1162,153 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 		return CloseDayResult{}, err
 	}
 	return result, nil
+}
+
+func (s *Service) finalizeAndFinishDay(ctx context.Context, marketID string, actorUserID int64, requestID, triggeredBy string) (CloseDayResult, error) {
+	final, err := s.finalizeDayClose(ctx, marketID, actorUserID, requestID)
+	if err != nil {
+		return final, err
+	}
+	if final.Replayed {
+		return final, nil
+	}
+	var alerts int
+	if report, err := NewSurveillance(s.Pool).Run(ctx, marketID, final.TradeDate, nil); err != nil {
+		return final, err
+	} else {
+		alerts = report.AlertCount
+	}
+	rec, err := NewReconciler(s.Pool).Run(ctx, marketID, final.TradeDate, "daily", triggeredBy)
+	if err != nil {
+		return final, err
+	}
+	final.Reconciliation = &rec
+	final.SurveillanceAlertCount = alerts
+	return final, nil
+}
+
+// MarketsAwaitingFinalize lists markets whose close was requested, the current
+// trading day is still open, and no engine commands / settlement tasks remain.
+func (s *Service) MarketsAwaitingFinalize(ctx context.Context) ([]string, error) {
+	rows, err := s.Pool.Query(ctx, `
+		SELECT m.id::text FROM market.markets m
+		JOIN market.trading_days td ON td.market_id=m.id AND td.trade_date=m.trade_date
+		WHERE m.status <> 'draft' AND (
+			(m.phase='closed' AND td.status NOT IN ('closed','settled')
+			 AND NOT EXISTS (SELECT 1 FROM market.engine_commands ec WHERE ec.market_id=m.id AND ec.status='pending')
+			 AND NOT EXISTS (SELECT 1 FROM market.settlement_tasks st WHERE st.market_id=m.id AND st.status='pending'))
+			OR (td.status IN ('closed','settled')
+			 AND NOT EXISTS (SELECT 1 FROM market.reconciliation_runs r
+			                 WHERE r.market_id=m.id AND r.trade_date=td.trade_date AND r.scope='daily'))
+		)
+		ORDER BY m.id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// FinalizeCloseDayIfReady finalizes a requested daily close when the engine
+// and settlement queues are empty. It is idempotent and safe to call from
+// multiple controller processes (row locks + trading_days.status guard).
+func (s *Service) FinalizeCloseDayIfReady(ctx context.Context, marketID, triggeredBy string) (CloseDayResult, bool, error) {
+	final, err := s.finalizeDayClose(ctx, marketID, 0, "")
+	if err != nil {
+		if errors.Is(err, ErrClosePending) {
+			return CloseDayResult{}, false, nil
+		}
+		return CloseDayResult{}, false, err
+	}
+	if final.Replayed {
+		// Crash recovery: the day was finalized but the daily reconciliation
+		// may not have completed yet.
+		if rec, err := s.latestReconciliationForDay(ctx, marketID, final.TradeDate); err == nil {
+			final.Reconciliation = &rec
+			return final, true, nil
+		}
+	}
+	var alerts int
+	if report, err := NewSurveillance(s.Pool).Run(ctx, marketID, final.TradeDate, nil); err != nil {
+		return final, true, err
+	} else {
+		alerts = report.AlertCount
+	}
+	if triggeredBy == "" {
+		triggeredBy = "controller"
+	}
+	rec, err := NewReconciler(s.Pool).Run(ctx, marketID, final.TradeDate, "daily", triggeredBy)
+	if err != nil {
+		return final, true, err
+	}
+	final.Reconciliation = &rec
+	final.SurveillanceAlertCount = alerts
+	return final, true, nil
+}
+
+// WaitForDayClose polls until the controller finalizes the trading day or the
+// timeout / context expires.
+func (s *Service) WaitForDayClose(ctx context.Context, marketID, tradeDate string, timeout time.Duration) (CloseDayResult, error) {
+	deadline := time.Now().Add(timeout)
+	for {
+		var result CloseDayResult
+		var phase string
+		var phaseSeq int64
+		var status, dayStatus string
+		var freezing pgtype.Timestamptz
+		err := s.Pool.QueryRow(ctx, `
+			SELECT m.status, m.phase, m.phase_seq, m.trade_date::text, m.freezing_at, td.status
+			FROM market.markets m
+			JOIN market.trading_days td ON td.market_id=m.id AND td.trade_date=m.trade_date
+			WHERE m.id=$1`, uuidParam(marketID)).Scan(
+			&status, &phase, &phaseSeq, &result.TradeDate, &freezing, &dayStatus)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return CloseDayResult{}, fmt.Errorf("%w: market %s", ErrNotFound, marketID)
+			}
+			return CloseDayResult{}, err
+		}
+		if dayStatus == "closed" || dayStatus == "settled" {
+			checkDate := tradeDate
+			if checkDate == "" {
+				checkDate = result.TradeDate
+			}
+			// Wait for the controller's daily reconciliation before reporting
+			// the close as complete (the day row commits first).
+			if rec, err := s.latestReconciliationForDay(ctx, marketID, checkDate); err == nil {
+				var maxDate, endDate string
+				_ = s.Pool.QueryRow(ctx, `SELECT COALESCE(MAX(trade_date)::text,'') FROM market.trading_days WHERE market_id=$1`, uuidParam(marketID)).Scan(&maxDate)
+				_ = s.Pool.QueryRow(ctx, `SELECT end_date::text FROM market.markets WHERE id=$1`, uuidParam(marketID)).Scan(&endDate)
+				result.MarketID = marketID
+				result.Status = status
+				result.Phase = phase
+				result.PhaseSeq = phaseSeq
+				result.FreezingAt = tsPtr(freezing)
+				result.IsLastDay = result.TradeDate >= endDate || (maxDate != "" && result.TradeDate >= maxDate)
+				_ = s.Pool.QueryRow(ctx, `
+					SELECT COUNT(*)::int FROM market.account_equity_daily WHERE market_id=$1 AND trade_date=$2`,
+					uuidParam(marketID), pgDateParam(checkDate)).Scan(&result.EquityRows)
+				result.Reconciliation = &rec
+				return result, nil
+			}
+		}
+		if timeout <= 0 || time.Now().After(deadline) {
+			return CloseDayResult{}, fmt.Errorf("%w: waiting for controller to finalize %s", ErrClosePending, tradeDate)
+		}
+		select {
+		case <-ctx.Done():
+			return CloseDayResult{}, ctx.Err()
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
 }
 
 func pgNumericFromString(s string) (pgtype.Numeric, error) {

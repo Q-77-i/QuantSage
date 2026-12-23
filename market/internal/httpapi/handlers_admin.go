@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"quantsage/market/internal/marketpg"
 )
@@ -115,12 +116,48 @@ func (s *Server) handleResumeMarket(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCloseMarket(w http.ResponseWriter, r *http.Request) {
 	u := currentUser(r)
-	result, err := s.svc.CloseMarketDay(r.Context(), r.PathValue("id"), u.ID, requestIDFromContext(r.Context()), s.cfg.Drain)
+	id := r.PathValue("id")
+	reqID := requestIDFromContext(r.Context())
+	if s.cfg.Drain != nil {
+		result, err := s.svc.CloseMarketDay(r.Context(), id, u.ID, reqID, s.cfg.Drain)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		writeJSON(w, 200, result)
+		return
+	}
+	// Multi-process mode: enqueue the close request and wait for the controller
+	// process to finalize after engine / settler drain the queues.
+	res, err := s.svc.RequestCloseDay(r.Context(), id, u.ID, reqID)
 	if err != nil {
 		writeError(w, r, err)
 		return
 	}
-	writeJSON(w, 200, result)
+	wait := s.cfg.CloseWait
+	if wait <= 0 {
+		wait = 10 * time.Second
+	}
+	if res.Replayed {
+		if res.Reconciliation != nil {
+			writeJSON(w, 200, res)
+			return
+		}
+		final, err := s.svc.WaitForDayClose(r.Context(), id, res.TradeDate, wait)
+		if err != nil {
+			writeError(w, r, err)
+			return
+		}
+		final.Replayed = true
+		writeJSON(w, 200, final)
+		return
+	}
+	final, err := s.svc.WaitForDayClose(r.Context(), id, res.TradeDate, wait)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	writeJSON(w, 200, final)
 }
 
 type haltBody struct {

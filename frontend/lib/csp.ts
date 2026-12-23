@@ -11,10 +11,18 @@
 
 /** 后端端口。与 `lib/api.ts` 的 `API_PORT` 同源；换端口时 CSP 跟着换，不另写一份。 */
 const API_PORT = process.env.NEXT_PUBLIC_API_PORT ?? "8000";
+/** 共享市场 Go API 端口（与 `lib/market-api.ts` 同源）；含 HTTP 与 WS 协议。 */
+const MARKET_API_PORT = process.env.NEXT_PUBLIC_MARKET_API_PORT ?? "8090";
 
 export const API_ORIGINS =
   `http://127.0.0.1:${API_PORT} http://localhost:${API_PORT} ` +
   `http://*:${API_PORT} https://*:${API_PORT}`;
+
+export const MARKET_API_ORIGINS =
+  `http://127.0.0.1:${MARKET_API_PORT} http://localhost:${MARKET_API_PORT} ` +
+  `http://*:${MARKET_API_PORT} https://*:${MARKET_API_PORT} ` +
+  `ws://127.0.0.1:${MARKET_API_PORT} ws://localhost:${MARKET_API_PORT} ` +
+  `ws://*:${MARKET_API_PORT} wss://*:${MARKET_API_PORT}`;
 
 export type CspOptions = {
   nonce?: string;
@@ -34,7 +42,7 @@ export function buildCsp({ nonce, production }: CspOptions): string {
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
-    `connect-src 'self' ${API_ORIGINS}`,
+    `connect-src 'self' ${API_ORIGINS} ${MARKET_API_ORIGINS}`,
     "worker-src 'self' blob:",
     "frame-ancestors 'none'",
     "object-src 'none'",

@@ -31,8 +31,11 @@ type Config struct {
 	WSPollInterval time.Duration
 	WSHeartbeat    time.Duration
 	Drain          marketpg.DrainFunc
-	Logger         *slog.Logger
-	Now            func() time.Time
+	// CloseWait bounds how long an API without an in-process Drain waits for
+	// the controller process to finalize a requested daily close.
+	CloseWait time.Duration
+	Logger    *slog.Logger
+	Now       func() time.Time
 }
 
 // Server serves the login-gated market REST API and WebSocket hub.

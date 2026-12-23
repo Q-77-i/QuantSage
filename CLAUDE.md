@@ -1,7 +1,7 @@
 # QuantSage · 项目级 CLAUDE.md
 
 > 本文是规划定稿的操作摘要；调研细节见 `docs/private/规划报告.md`（调研底稿，已归档）。
-> 文档链：规划报告（调研底稿）→ 本文（定稿摘要）→ `docs/PRD.md`（需求）→ `docs/specs/`（技术规格，P1/P2/P3/P4-Sn 已交付；P6-Sm S1 进行中，逐阶段滚动）→ 代码。
+> 文档链：规划报告（调研底稿）→ 本文（定稿摘要）→ `docs/PRD.md`（需求）→ `docs/specs/`（技术规格，P1/P2/P3/P4-Sn 已交付；P6-Sm S0–S1 已交付、S2 待启动，逐阶段滚动）→ 代码。
 > 同步约定：过审任何一篇文档后检查全链是否过期并同步；架构/技术栈以本文为准，功能/验收/排期以 PRD 为准。
 
 ## 一、项目定位
@@ -9,7 +9,7 @@
 **知策 QuantSage —— PIT 约束下的 AI 投研 Agent；P6 起扩展为多人机共享模拟金融市场。**
 
 - 原有主线：多 Agent 并行取证、PIT 语义检索、结论可回测验证
-- P6-Sm（S0 已完成，S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架完成）：多个真人与零 LLM AI 进入单一全局模拟市场，共享订单簿 / 撮合 / 流动性，形成研究 → 回测 → 共享市场交易 → 赛季结算 / 复盘排行闭环（[PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场) / [P6-Sm SPEC](docs/specs/P6-Sm.md)）
+- P6-Sm（S0 与 S1 已完成：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架、S1e 最小前端交易终端 + 本地多进程故障恢复；S2 待启动）：多个真人与零 LLM AI 进入单一全局模拟市场，共享订单簿 / 撮合 / 流动性，形成研究 → 回测 → 共享市场交易 → 赛季结算 / 复盘排行闭环（[PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场) / [P6-Sm SPEC](docs/specs/P6-Sm.md)）
 - 校招简历项目，目标中大厂
 - 核心约束：`available_at` PIT 约束——回测只能看到该时点之前的信息
 
@@ -28,7 +28,7 @@
 | 模型 | `deepseek-v4-pro`（深度）/ `deepseek-flash`（快档） | ✅ 两档均已用：辩论 / 综合用 pro，取证 / 路由 / 反思用 flash；E4 降级链 pro → flash |
 | LLM 网关 | LiteLLM | ✅ 已用（`ChatLiteLLM` 唯一构造点） |
 | 观测 | 自托管 Langfuse + Prometheus `/metrics` + JSON 日志；可选 Prometheus + Alertmanager（`monitoring` profile） | ✅ Langfuse（LLM trace / token / 成本）+ **E7e**（HTTP / 任务 / 缓存指标、request id、可选 JSON 日志）+ **S8**（队列 p95 / PG 连接 / 宿主 / 磁盘 / 备份年龄、9 条规则（P1 增 BackupPartial/ServiceDown，P2 增 DiskPressure）+ 本地 `alert_hook`，**默认不启动**）；**OTel SDK 未引入**（部署层升级时再评估） |
-| 共享市场（P6-Sm） | Go market-core（Engine / Settler / AI Runner / Controller / Reconciler / Surveillance）+ PostgreSQL `market` schema + NATS JetStream（P5 必要基础能力）+ Redis；前端复用 Next.js / 图表 | 🟡 **S1 进行中（2026-12-24）**：S0（SPEC v5.1、73 条金向量、seam / 环境骨架）与 S1a 领域内核（`market/internal/domain`）/ S1b 撮合内核与确定性引擎（`market/internal/engine`）已完成；**S1c 持久化与引擎恢复完成**（`market/migrations/00002_market_core.sql` 完整 schema、`market/internal/marketpg` 准入 / 引擎宿主 / 清算 / Reconciler I1–I14 / 调整 / 投影重建 / Surveillance；真 PG 集成 + 子进程杀进程恢复 + 并发随机对账 0 差异）；**S1d API / 鉴权 / WS / 赛季骨架完成**（`market/internal/httpapi` 复用 `qs_session` JWT / `public.users.token_version` / `role` 鉴权、§6.2 登录用户端点与 S1d 管理端点、WS 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、赛季创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与权益快照、调整请求 / 投影重建 / 审计、`LocalWorker` 单机驱动、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`；真 PG HTTP seam 测试通过）；SPEC v5.5；S1e（最小前端 + 本地多进程故障恢复）待做；前置 P5 必要基础能力最小集已在市场模块落地 Go HTTP 基础 / 鉴权 / 迁移 / 基础可观测，可靠事件处理暂以 PG 命令表 + 清算任务承担，NATS / outbox 在后续阶段接入 |
+| 共享市场（P6-Sm） | Go market-core（Engine / Settler / AI Runner / Controller / Reconciler / Surveillance）+ PostgreSQL `market` schema + NATS JetStream（P5 必要基础能力）+ Redis；前端复用 Next.js / 图表 | ✅ **S0 与 S1 已完成（2026-12-24；S2 待启动）**：S0（SPEC v5.1、73 条金向量、seam / 环境骨架）与 S1a 领域内核（`market/internal/domain`）/ S1b 撮合内核与确定性引擎（`market/internal/engine`）已完成；**S1c 持久化与引擎恢复完成**（`market/migrations/00002_market_core.sql` 完整 schema、`market/internal/marketpg` 准入 / 引擎宿主 / 清算 / Reconciler I1–I14 / 调整 / 投影重建 / Surveillance；真 PG 集成 + 子进程杀进程恢复 + 并发随机对账 0 差异）；**S1d API / 鉴权 / WS / 赛季骨架完成**（`market/internal/httpapi` 复用 `qs_session` JWT / `public.users.token_version` / `role` 鉴权、§6.2 登录用户端点与 S1d 管理端点、WS 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、赛季创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与权益快照、调整请求 / 投影重建 / 审计、`LocalWorker` 单机驱动、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`；真 PG HTTP seam 测试通过）；**S1e 最小前端交易终端与本地多进程故障恢复完成**（前端 `/market` 交易终端 + `lib/market.ts` / `lib/market-api.ts` / `components/market/*` + 导航 / CSP 8090；`market/internal/roleproc` api / engine / settler / controller / reconciler 独立进程与远程收盘 / 崩溃恢复；`marketpg` 日终拆分与 `Migrate` advisory lock；真 PG 5 进程故障演练 SIGKILL engine / settler / API 恢复、远程收盘对账 0 差异与 `-race`；Playwright 真实浏览器交易 / 流水核对）；SPEC v5.6；S1 验收记录在私有文档；S2 待启动；前置 P5 必要基础能力最小集已在市场模块落地 Go HTTP 基础 / 鉴权 / 迁移 / 基础可观测，可靠事件处理暂以 PG 命令表 + 清算任务承担，NATS / outbox 在后续阶段接入 |
 
 ## 三、关键设计决策
 
@@ -70,7 +70,7 @@
 
 ## 六、路线图
 
-阶段框架、DoD 与排期见 [PRD](docs/PRD.md) §2/§7；当前状态、验收读数与下一步见 [ROADMAP](ROADMAP.md)。P1–P3 已交付，P4-Sn S1–S9 已交付（`m-p1`–`m-p4`）；**P6-Sm 共享模拟市场 S1 进行中（S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架完成，SPEC v5.5；S1e 待做）**；范围冻结暂缓；先收口遗留审计项并按阶段推进 P6-Sm。
+阶段框架、DoD 与排期见 [PRD](docs/PRD.md) §2/§7；当前状态、验收读数与下一步见 [ROADMAP](ROADMAP.md)。P1–P3 已交付，P4-Sn S1–S9 已交付（`m-p1`–`m-p4`）；**P6-Sm 共享模拟市场 S0 与 S1 已完成（S1a–S1e，SPEC v5.6；S2 待启动）**；范围冻结暂缓；先收口遗留审计项并按阶段推进 P6-Sm。
 
 ## 七、协作规则
 

@@ -22,6 +22,9 @@ describe("buildCsp", () => {
   it("keeps the shared boundaries", () => {
     const csp = buildCsp({ nonce: "n", production: true });
 
+    expect(csp).toContain("ws://127.0.0.1:8090");
+    expect(csp).toContain("http://*:8090");
+
     for (const directive of [
       "default-src 'self'",
       "style-src 'self' 'unsafe-inline'",

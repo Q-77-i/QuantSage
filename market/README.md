@@ -1,8 +1,8 @@
-# QuantSage P6-Sm · market（S1 进行中）
+# QuantSage P6-Sm · market（S0–S1 已完成）
 
-共享模拟市场的独立 Go 模块。**S0 契约 / 金向量 / 环境骨架已完成；S1 进行中：S1a 纯 Go 领域内核（规则 / 状态机 / 复式账本 / 预留 / FIFO 结算 / 订单级累计费用 / 调整）、S1b 撮合内核与确定性引擎（连续订单簿 / 集合竞价 / 自成交防范 / 市价 IOC / 日志快照重放 / 同进程账本集成）、S1c 持久化与引擎恢复（完整 `market` schema 迁移、PG 准入 / 撤单、EngineHost 命令队列 / journal / 快照 / lease fencing / 恢复、幂等 Settler、Reconciler I1–I14、调整 / 投影重建 / 审计、基础 Surveillance）、S1d API / 鉴权 / WS / 赛季骨架（复用 `qs_session` JWT / `public.users.token_version` / `role` 的登录鉴权、§6.2 登录用户端点、S1d 管理端点、WebSocket 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、赛季创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与权益快照、调整请求 / 投影重建 / 审计、`LocalWorker` 单机引擎 + 清算驱动、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`）已落地；状态机金向量 77 条 Go 对拍通过；真 PG 集成（同键并发 / 撤单成交竞争 / 重复清算 / lease fence / SIGKILL 子进程恢复 / 320 并发随机订单全量对账 0 差异 / HTTP seam 401 / 幂等 / 越权 / 调整审计 / 费用示例 / 日终收盘 / WS 快照增量）；最小前端与多进程角色拆分待 S1e。**
+共享模拟市场的独立 Go 模块。**S0 与 S1 已完成（2026-12-24；S2 待启动）：S1a 纯 Go 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架、S1e 最小前端交易终端（`frontend` `/market`）与本地多进程角色（api / engine / settler / controller / reconciler）+ 故障演练均已落地。** 状态机金向量 77 条 Go 对拍通过；真 PG 集成（同键并发 / 撤单成交竞争 / 重复清算 / lease fence / SIGKILL 子进程恢复 / 320 并发随机订单全量对账 0 差异 / HTTP seam 401 / 幂等 / 越权 / 调整审计 / 费用示例 / 日终收盘 / WS 快照增量）；真 PG 多进程演练（5 独立进程、SIGKILL engine / settler / API 恢复、远程收盘对账 0 差异、`-race`）；Playwright 真实浏览器交易 / 流水核对通过。S1 验收记录见私有 `docs/private/Pn-n/P6-Sm/P6-S1-验收.md`。
 
-- 正式契约：[`docs/specs/P6-Sm.md`](../docs/specs/P6-Sm.md)（v5.5）；需求：[`docs/PRD.md`](../docs/PRD.md) §2.5
+- 正式契约：[`docs/specs/P6-Sm.md`](../docs/specs/P6-Sm.md)（v5.6）；需求：[`docs/PRD.md`](../docs/PRD.md) §2.5
 - 阶段：S0（契约与金向量）→ S1 单市场正确性闭环（本地）→ S2 AI / 策略 / 赛季 / 监控 → S3 单机 8C16G 基准 → S4 两台 8C16G 双机 + 可选完整 DB HA → S5 压测长稳收口
 - 前置：P5 必要基础能力（Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）；不要求 P5 全部完成。S1d 在市场模块内落地最小 Go HTTP 基础 / 鉴权 / 迁移 / 基础可观测；可靠事件处理暂由 PG 命令表 + 清算任务承担，NATS / outbox 后续接入
 
@@ -10,11 +10,12 @@
 
 | 路径 | 用途 |
 |---|---|
-| `cmd/market-core/` | 多角色入口：`api` 已实现（HTTP / WS 服务、启动迁移、`LocalWorker` 单机驱动）；`engine` / `settler` / `ai` / `controller` / `reconciler` / `surveillance` 进程拆分在 S1e 及后续 |
+| `cmd/market-core/` | 多角色入口：`api`（HTTP / WS 服务、启动迁移、默认 `LocalWorker` 单进程便捷 / `MARKET_LOCAL_WORKER=0` 远程等待 controller）、`engine` / `settler` / `controller` / `reconciler` 已实现为本地多进程角色（`internal/roleproc`）；`ai` / `surveillance` 进程待 S2 |
 | `internal/golden/` | 读取 `backend/tests/fixtures/p6_market_golden.json` 的金向量契约与结构校验（Go / Python 对拍） |
 | `internal/domain/` | S1a 领域内核：费用（订单级累计口径）/ 涨跌停 / 整手 / T+1 / 订单状态机（25 条合法转移）/ 收益 / AI 标签 / 复式账本 / 预留 / 批次 / FIFO 结算 / 卖单费用兜底 / 调整 + 金向量与不变量测试 |
 | `internal/engine/` | S1b 撮合内核与确定性引擎：价格时间优先订单簿、开盘 / 收盘集合竞价（`ComputeAuctionPrice`）、`cancel_passive` 自成交防范、市价转 IOC / 停牌恢复 / 日终过期、命令级日志 seq、确定性快照 / `state_hash` / 重放、同进程账本预留 / 清算任务集成 + 属性 / 随机不变量 / 对账测试 |
-| `internal/marketpg/` | S1c 持久化与引擎恢复（内嵌迁移执行器、PG 准入 / 撤单 / 阶段 / 停牌事务、`EngineHost`、`Settler`、`Reconciler` I1–I14、调整 / 投影重建 / 审计、基础 `Surveillance`）+ S1d 读模型（市场 / 行情 / 账户 / 持仓 / 订单 / 成交 / 流水 / 权益 / 榜单 / 参与者 / 调整 / 监控 / 引擎状态）、赛季生命周期（创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与冻结字段）、`LocalWorker`、策略绑定校验 + 真 PG 集成 / 并发 / 子进程恢复测试 |
+| `internal/marketpg/` | S1c 持久化与引擎恢复（内嵌迁移执行器、PG 准入 / 撤单 / 阶段 / 停牌事务、`EngineHost`、`Settler`、`Reconciler` I1–I14、调整 / 投影重建 / 审计、基础 `Surveillance`）+ S1d 读模型（市场 / 行情 / 账户 / 持仓 / 订单 / 成交 / 流水 / 权益 / 榜单 / 参与者 / 调整 / 监控 / 引擎状态）、赛季生命周期（创建 / 开盘 / 阶段 / 暂停恢复 / 日终收盘与冻结字段）、`LocalWorker`、策略绑定校验、日终拆分（`RequestCloseDay` / `FinalizeCloseDayIfReady` / `MarketsAwaitingFinalize` / `WaitForDayClose`）、`Migrate` advisory lock 并发启动修复 + 真 PG 集成 / 并发 / 子进程恢复测试 |
+| `internal/roleproc/` | S1e 本地多进程角色：`api`（远程收盘等待 controller）、`engine`（pending 分片 lease 轮询 + 快照 / 日志恢复）、`settler`（清算排空）、`controller`（closed + 队列清空 / 缺 daily 对账恢复时幂等定稿）、`reconciler`（周期对账）；环境变量 `MARKET_ENGINE_ID` / `MARKET_LEASE_TTL_MS` / `MARKET_SNAPSHOT_EVERY` / `MARKET_SETTLER_ID` / `MARKET_CONTROLLER_ID` / `MARKET_RECONCILER_ID` / `MARKET_RECONCILE_INTERVAL_MS` / `MARKET_LOCAL_WORKER` / `MARKET_CLOSE_WAIT_MS`；本地多进程故障演练测试 `multiproc_test.go` |
 | `internal/httpapi/` | S1d HTTP / WS 服务：`qs_session` JWT（cookie 或 Bearer）与 `public.users` 角色鉴权、§6.2 登录用户端点与 S1d 管理端点、request_id / JSON 日志 / CORS / `/healthz` `/readyz` `/metrics`、WebSocket 频道（`book/trades/bars.1m/market.status/private.orders/private.account`）快照 + 单调 seq + 增量 / `resync_required` + 真 PG HTTP seam / WS 测试 |
 | `migrations/` | `market` schema 版本化迁移（goose 兼容格式）：`00001` 建 schema、`00002` 完整表结构；`embed.go` 供 Go 内嵌执行 |
 | `docker-compose.s0.yml` | 本地 PG + Redis + NATS 单节点骨架（独立文件，不改变仓库默认 compose；镜像在 S1 前再钉 digest） |
@@ -51,8 +52,21 @@ go run ./cmd/market-core api
 ```
 
 - 鉴权复用现有 `qs_session` JWT（cookie 或 `Authorization: Bearer`）+ `public.users.token_version` / `role`；首版 `/api/v1/market/...`、`/api/v1/admin/market/...` 与 `/api/v1/market/ws` 全部登录后访问。
-- `market-core api` 进程内带 `LocalWorker`（单机单进程）完成日终收盘时的引擎命令与清算队列驱动；S1e 拆分为独立 `engine` / `settler` / `controller` 进程后由多进程承担；**本地单进程 / 本地多进程都不是多机 HA**。
+- `market-core api` 默认带进程内 `LocalWorker`（单机单进程，方便本地开发 / S1d 演示）。多进程模式设置 `MARKET_LOCAL_WORKER=0` 后分别启动五个角色（共享同一 PG，`MARKET_*_POLL_MS` 可调；`MARKET_HTTP_ADDR=127.0.0.1:0` 可让 API 绑定动态端口并在 stdout 输出 `READY api http://…`）：
+
+```bash
+# 同一组历史 / 连接环境变量下，分别起五个独立进程（示例：同一台机器）
+MARKET_LOCAL_WORKER=0 market-core api
+MARKET_ENGINE_ID=engine-1 MARKET_LEASE_TTL_MS=5000 market-core engine
+MARKET_SETTLER_ID=settler-1 market-core settler
+MARKET_CONTROLLER_ID=controller-1 market-core controller
+MARKET_RECONCILER_ID=reconciler-1 MARKET_RECONCILE_INTERVAL_MS=30000 market-core reconciler
+```
+
+- 远程模式 API 的日终收盘（`POST .../close`）只入队关闭 / 过期命令并等待 `controller` 在引擎与清算队列清空后幂等定稿（`MARKET_CLOSE_WAIT_MS` 默认 10s；超时 503 `CLOSE_PENDING`，可重试）；`engine` 进程被 SIGKILL 后由 lease 过期 + 快照 / 日志尾恢复接管，`settler` 被 SIGKILL 后未完成清算任务幂等重放，`api` 重启后从 PG 读回已提交状态。
+- **本地单进程 / 本地多进程都不是多机 HA**；多机部署 / 完整 DB HA 在 S4 按级别 B / C 分级验证。
+- 已知边界（S1）：`shard_leases` / `engine_journal` / `engine_snapshots` 以 `shard_id` 为键，单库多赛季共用同一 `shard_id` 需 S2 调整；WS 为进程内轮询 PG，无 NATS 扇出 / outbox；`ai` / `surveillance` 进程角色待 S2。
 - 未设置 `MARKET_TEST_DATABASE_URL` 时真 PG 测试自动跳过；设置后每个测试创建临时数据库、执行迁移并在结束时删除。
 
 > 金向量唯一权威在 `backend/tests/fixtures/p6_market_golden.json`；Go 测试读取该文件，不复制第二份。
-> 当前已有 Go HTTP / WS 运行时（单机骨架）+ PostgreSQL `market` schema；最小前端与本地多进程故障恢复在 S1e，多机部署 / 完整 DB HA 在 S4 评估；「对账 0 差异」为硬门禁。
+> 当前已有 Go HTTP / WS 服务 + 本地多进程角色 + PostgreSQL `market` schema + 前端 `/market` 最小交易终端；S2 起接 AI / 策略运行 / 赛季结算 / 监控，多机部署 / 完整 DB HA 在 S4 评估；「对账 0 差异」为硬门禁。

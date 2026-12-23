@@ -11,7 +11,7 @@ pnpm lint         # eslint
 pnpm build        # 构建验证前请先停掉 dev server，两者共用 .next 目录
 ```
 
-后端地址由 `NEXT_PUBLIC_API_BASE` 指定，默认 `http://127.0.0.1:8000`。
+后端地址由 `NEXT_PUBLIC_API_BASE` 指定，默认 `http://127.0.0.1:8000`。共享市场终端 `/market` 连接 Go `market-core api`，默认同 host 端口 `8090`（`NEXT_PUBLIC_MARKET_API_PORT` 或 `NEXT_PUBLIC_MARKET_API_BASE` 覆盖）；复用同一个 `qs_session` cookie，CSP `connect-src` 已放行 8090 的 http / ws。
 
 ## 抓取 README 截图
 

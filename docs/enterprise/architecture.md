@@ -3,7 +3,7 @@
 > 读者：第一次读这个仓库的工程师、面试官。
 > 目标：说清系统由哪些进程和存储组成、模块边界在哪、六条关键链路怎么走、哪些决策不可协商、哪些是刻意不做的。
 >
-> **本文只写不变的结构与理由**；端点、参数、表结构等易变契约以 [P3 SPEC](../specs/P3-En.md)、[P4-Sn SPEC](../specs/P4-Sn.md) 与运行中的 `/docs` 为准。P6-Sm（S0 完成；S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架已落地（Go 服务 + PostgreSQL `market` schema），最小前端与多进程角色拆分在 S1e 实现）的契约见 [P6-Sm SPEC](../specs/P6-Sm.md)。
+> **本文只写不变的结构与理由**；端点、参数、表结构等易变契约以 [P3 SPEC](../specs/P3-En.md)、[P4-Sn SPEC](../specs/P4-Sn.md) 与运行中的 `/docs` 为准。P6-Sm（S0 与 S1 已完成：S1a–S1d 内核 / 引擎 / 持久化 / API·WS，S1e 最小交易终端与本地多进程角色已落地；S2 待启动）的契约见 [P6-Sm SPEC](../specs/P6-Sm.md)。
 > 锚点一律用「文件 + 符号」，不用行号——行号会随重构漂移。
 
 ## 1. 一页纸
@@ -22,7 +22,7 @@ QuantSage 是一个 **PIT 约束下的** AI 投研 Agent。它把「某个历史
 - 组合优化器或高频交易系统；模拟盘是单账户多标的等额配额
 - 一个「LLM 说什么就执行什么」的 Agent：合规判断在纯 Python 里，Agent 下单只到提案
 
-> **P6-Sm（S0 完成；S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架已落地（Go 服务 + PG `market` schema），最小前端与多进程角色拆分在 S1e 实现）**：在现有研究 / 回测 / 个人模拟盘之上新增多人机共享模拟金融市场（单一全局市场 + 8 周赛季、真人与零 LLM AI 共享订单簿、复式账本 + 单写者撮合 + 异步幂等清算 + 对账、分级 HA 验证）。它复用现有用户 / 策略 / 规则口径 / P5 必要基础能力（Go 基础服务、鉴权、迁移、基础可观测、可靠事件处理），新建独立 `market` schema 与 Go market-core，**不改写 P1–P4 已交付的拓扑与边界**。详见 §9.5 与 [P6-Sm SPEC](../specs/P6-Sm.md)。
+> **P6-Sm（S0 与 S1 已完成：S1a–S1d 内核 / 引擎 / 持久化 / API·WS，S1e 最小交易终端与本地多进程角色已落地；S2 待启动）**：在现有研究 / 回测 / 个人模拟盘之上新增多人机共享模拟金融市场（单一全局市场 + 8 周赛季、真人与零 LLM AI 共享订单簿、复式账本 + 单写者撮合 + 异步幂等清算 + 对账、分级 HA 验证）。它复用现有用户 / 策略 / 规则口径 / P5 必要基础能力（Go 基础服务、鉴权、迁移、基础可观测、可靠事件处理），新建独立 `market` schema 与 Go market-core，**不改写 P1–P4 已交付的拓扑与边界**。详见 §9.5 与 [P6-Sm SPEC](../specs/P6-Sm.md)。
 
 **三条设计取向**（后文反复出现）：
 
@@ -410,10 +410,10 @@ bash scripts/install_backup_job.sh             # 可选：launchd 每日 03:30�
 - **冻结日历止于 2027-12-31**：2027 年休市日按上交所通知补录；下一年度安排公布后重生成，不用工作日近似
 - **监控是可选单机 profile**（S8）：`compose --profile monitoring` 提供 Prometheus :9092 + Alertmanager :9093（默认不启动）、9 条规则与本地 `alert_hook`；**未引入 OTel SDK**
 
-### 9.5 P6-Sm 共享模拟市场（S0 完成；S1 进行中：S1a 领域内核、S1b 撮合内核与确定性引擎、S1c 持久化与引擎恢复、S1d API / 鉴权 / WS / 赛季骨架已落地（Go 服务 + PG `market` schema），最小前端与多进程角色拆分在 S1e 实现）
+### 9.5 P6-Sm 共享模拟市场（S0 与 S1 已完成；S2 待启动）
 
 - **定位**：单一全局市场 + 按 `symbol` 分片撮合；固定 8 周赛季、中途加入按实际入市日计算绝对 / 归一化收益；真人与零 LLM AI（风格 × 身份，展示「AI 身份·风格」）共享订单簿与流动性；首版仅手工 + 已回测日线策略；首版行情 / 市场数据仅登录用户。
-- **新增运行时（规划）**：Go Gateway / Market API / WS Hub（无状态）+ Go market-core（Engine 每 shard 单 leader + lease / epoch、Settler、AI Runner、Controller、Reconciler、Surveillance）+ PG `market` schema（独立迁移）+ Redis（限流 / 快照）+ NATS JetStream（事件总线，不是权威）。撮合：单写者确定性订单簿 / 集合竞价 → 日志 + 快照可重放；资金：整数分、复式账本、预留冻结、异步幂等清算、对账 I1–I14；管理员无直接改余额 / 持仓 / 历史成交通道，只追加调整分录 + 审计，投影异常优先从原始流水 / 事件日志重建。S1b 已落地纯 Go 内存内核 `market/internal/domain`（规则 / 复式账本 / 预留 / FIFO 结算 / 调整）与 `market/internal/engine`（价格时间优先连续订单簿、开盘 / 收盘集合竞价、`cancel_passive`、市价转 IOC、命令级日志 seq、确定性快照 / `state_hash` / 重放、同进程账本集成）；**S1c 已落地完整 `market` schema 迁移（`market/migrations/00002_market_core.sql` + 内嵌 goose 兼容执行器）与 `market/internal/marketpg`**（PG 准入 / 撤单事务、`EngineHost` 命令队列 / journal / 快照 / lease epoch fencing / 快照 + 日志尾恢复、`Settler` 幂等清算、`Reconciler` I1–I14、调整请求 / 投影重建 / 审计、基础 Surveillance；真 PG 并发 / SIGKILL 子进程恢复 / 对账 0 差异）。**S1d 已落地 `market/internal/httpapi` 最小 Go HTTP / WS 服务**（复用 `qs_session` JWT / `public.users.token_version` / `role` 的登录鉴权、§6.2 登录用户端点与 S1d 管理端点、WebSocket `book/trades/bars.1m/market.status/private.orders/private.account` 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`、`market-core api` 入口与进程内 `LocalWorker` 单机驱动）以及赛季骨架（draft → open → phase / pause / resume → close 冻结字段、日终权益快照、Surveillance、Reconciler）。最小前端与本地多进程故障恢复（S1e）、NATS 多实例扇出及生产 compose 待后续；本地单进程 API 不写成多机 HA。
+- **新增运行时（规划）**：Go Gateway / Market API / WS Hub（无状态）+ Go market-core（Engine 每 shard 单 leader + lease / epoch、Settler、AI Runner、Controller、Reconciler、Surveillance）+ PG `market` schema（独立迁移）+ Redis（限流 / 快照）+ NATS JetStream（事件总线，不是权威）。撮合：单写者确定性订单簿 / 集合竞价 → 日志 + 快照可重放；资金：整数分、复式账本、预留冻结、异步幂等清算、对账 I1–I14；管理员无直接改余额 / 持仓 / 历史成交通道，只追加调整分录 + 审计，投影异常优先从原始流水 / 事件日志重建。S1b 已落地纯 Go 内存内核 `market/internal/domain`（规则 / 复式账本 / 预留 / FIFO 结算 / 调整）与 `market/internal/engine`（价格时间优先连续订单簿、开盘 / 收盘集合竞价、`cancel_passive`、市价转 IOC、命令级日志 seq、确定性快照 / `state_hash` / 重放、同进程账本集成）；**S1c 已落地完整 `market` schema 迁移（`market/migrations/00002_market_core.sql` + 内嵌 goose 兼容执行器）与 `market/internal/marketpg`**（PG 准入 / 撤单事务、`EngineHost` 命令队列 / journal / 快照 / lease epoch fencing / 快照 + 日志尾恢复、`Settler` 幂等清算、`Reconciler` I1–I14、调整请求 / 投影重建 / 审计、基础 Surveillance；真 PG 并发 / SIGKILL 子进程恢复 / 对账 0 差异）。**S1d 已落地 `market/internal/httpapi` 最小 Go HTTP / WS 服务**（复用 `qs_session` JWT / `public.users.token_version` / `role` 的登录鉴权、§6.2 登录用户端点与 S1d 管理端点、WebSocket `book/trades/bars.1m/market.status/private.orders/private.account` 快照 + 单调 seq + 增量 / `resync_required` / 慢消费者 desync、request_id / JSON 日志 / CORS / 健康检查 / `/metrics`、`market-core api` 入口与进程内 `LocalWorker` 单机驱动）以及赛季骨架（draft → open → phase / pause / resume → close 冻结字段、日终权益快照、Surveillance、Reconciler）。S1e 已落地前端 `/market` 最小交易终端（订单簿 / 成交 / 委托 / 撤单 / 持仓 / 订单 / 资金流水，WebSocket + 轮询兜底）与 `market-core` 本地多进程角色 `api` / `engine` / `settler` / `controller` / `reconciler`（日终收盘拆分、controller 幂等定稿与崩溃恢复、engine lease / 快照恢复、`SIGKILL` 故障演练与远程收盘对账 0 差异）；NATS 多实例扇出、outbox、AI / 监控进程与生产 compose 待 S2 及后续；本地单进程 / 本地多进程都不写成多机 HA。
 - **部署分级**：本地单机故障恢复 / 多进程（S1）→ 两台 8C16G 云服务器双机部署 + 故障演练（S4）→ 可选第三节点 / 托管 PG HA（级别 C）；S3 单机 8C16G 必测独立运行 + 与现有 QuantSage RAG / 回测 / 任务执行混合负载两组；**双机应用部署 ≠ 完整 HA**，报告须记录机器数量 / 角色 / 网络 / DB 部署 / 故障场景。
 - **复用与边界**：复用 `users` / JWT / 角色、策略版本 / 沙箱、回测费率与 A 股规则口径、交易日历 / 日线 / 名称字典、P5 必要基础能力（Go 基础服务、鉴权、迁移、基础可观测、可靠事件处理）；**不改造 `paper_*` 表**，不改变现有 P1–P4 已交付 API 语义 / 配额；`market` schema 与 `public` 并存。不做 LLM AI、盘中策略 SDK / 任意代码、多房间运营、匿名行情、做空 / 两融 / 公司行为 / GTC、K8s / Kafka / 生产 SLA。详细契约见 [P6-Sm SPEC](../specs/P6-Sm.md) 与 [PRD §2.5](../PRD.md#25-p6-sm--多人机共享模拟金融市场)。
 

@@ -30,6 +30,8 @@ describe("activeHref", () => {
     expect(activeHref("/backtest/")).toBe("/backtest");
     expect(activeHref("/strategies/abc")).toBe("/strategies");
     expect(activeHref("/space/")).toBe("/space");
+    expect(activeHref("/market")).toBe("/market");
+    expect(activeHref("/market/")).toBe("/market");
   });
 
   it("前缀相同但不是同一项的不点亮（/backtestX 不是回测）", () => {

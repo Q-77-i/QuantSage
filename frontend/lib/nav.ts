@@ -32,6 +32,7 @@ export const NAV_ITEMS: readonly NavItem[] = [
   { key: "optimize", href: "/optimize", label: "优化" },
   { key: "factor", href: "/factor", label: "因子" },
   { key: "paper", href: "/paper", label: "模拟盘" },
+  { key: "market", href: "/market", label: "共享市场" },
   { key: "research", href: "/research", label: "深度研究" },
   { key: "space", href: "/space", label: "个人空间" },
 ] as const;
@@ -87,8 +88,8 @@ export function isActive(pathname: string | null, href: string): boolean {
 
 
 /**
- * 首页快捷入口。**顺序与 `NAV_ITEMS` 完全对应**（去掉「首页」自己——你就站在这儿），
- * 故正好 9 张 = 3×3。`nav.test.ts` 里有一条用例把这件事钉住。
+ * 首页快捷入口。**顺序与 `NAV_ITEMS` 完全对应**（去掉「首页」自己——你就站在这儿）。
+ * `nav.test.ts` 里有一条用例把顺序与标签对应关系钉住。
  *
  * 与页头同序不是为了好看：两处顺序不一致时，用户建立的「第几项是什么」的位置记忆会互相打架。
  * 文案则两处不同——页头要**功能名**（短、能横扫），这里要「去哪儿能干什么」。
@@ -107,6 +108,7 @@ export const QUICK_ENTRIES: readonly QuickEntry[] = [
   { href: "/optimize", label: "优化", hint: "参数网格扫描、批量回测与过拟合检验" },
   { href: "/factor", label: "因子", hint: "检验新闻信号与价格动量有没有截面预测力" },
   { href: "/paper", label: "模拟盘", hint: "纸上交易，每笔决策先过审批闸门再成交" },
+  { href: "/market", label: "共享市场", hint: "多人机同场模拟交易：订单簿、下单、持仓与资金流水" },
   { href: "/research", label: "深度研究", hint: "多 Agent 并行取证 → 多空辩论 → 出研报" },
   { href: "/space", label: "个人空间", hint: "自选股、会话、回测与研报记录" },
 ] as const;

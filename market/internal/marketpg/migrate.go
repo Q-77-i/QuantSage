@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -195,10 +196,26 @@ func SplitSQLStatements(script string) ([]string, error) {
 // them in market.schema_migrations. It is idempotent and safe to run at every
 // startup.
 func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]Migration, error) {
-	if _, err := pool.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS market`); err != nil {
+	// Multiple market-core roles start concurrently against the same database;
+	// a session-level advisory lock serializes schema bootstrap / migrations.
+	conn, err := pool.Acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Release()
+	const migrationLockKey int64 = 0x51534d41 // "QSMA"
+	if _, err := conn.Exec(ctx, `SELECT pg_advisory_lock($1)`, migrationLockKey); err != nil {
+		return nil, fmt.Errorf("acquire migration lock: %w", err)
+	}
+	defer func() {
+		unlockCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, _ = conn.Exec(unlockCtx, `SELECT pg_advisory_unlock($1)`, migrationLockKey)
+	}()
+	if _, err := conn.Exec(ctx, `CREATE SCHEMA IF NOT EXISTS market`); err != nil {
 		return nil, fmt.Errorf("create market schema: %w", err)
 	}
-	if _, err := pool.Exec(ctx, `
+	if _, err := conn.Exec(ctx, `
 		CREATE TABLE IF NOT EXISTS market.schema_migrations (
 			version BIGINT PRIMARY KEY,
 			name TEXT NOT NULL,
@@ -213,7 +230,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]Migration, error) {
 	var applied []Migration
 	for _, mig := range all {
 		var exists bool
-		if err := pool.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM market.schema_migrations WHERE version=$1)`, mig.Version).Scan(&exists); err != nil {
+		if err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM market.schema_migrations WHERE version=$1)`, mig.Version).Scan(&exists); err != nil {
 			return nil, err
 		}
 		if exists {
@@ -223,7 +240,7 @@ func Migrate(ctx context.Context, pool *pgxpool.Pool) ([]Migration, error) {
 		if err != nil {
 			return nil, fmt.Errorf("migration %s parse: %w", mig.Name, err)
 		}
-		tx, err := pool.Begin(ctx)
+		tx, err := conn.Begin(ctx)
 		if err != nil {
 			return nil, err
 		}
