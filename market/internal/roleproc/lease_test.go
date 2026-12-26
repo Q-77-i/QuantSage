@@ -161,6 +161,49 @@ func TestTwoControllerProcessesElectOneLeaderAndTakeOver(t *testing.T) {
 		leader, newLeader, epoch, time.Since(start))
 }
 
+func TestReconcilerRenewsLeaseAcrossLongInterval(t *testing.T) {
+	env := newMPEnv(t)
+	ctx := context.Background()
+	// Default reconciler interval (30s) is longer than the role lease TTL (10s):
+	// the heartbeat must keep the lease fresh while the role waits for its next
+	// tick, otherwise role-leases shows no active reconciler leader between
+	// ticks. Use a scaled-down TTL/interval to exercise the same gap quickly.
+	env.startChild("reconciler", map[string]string{
+		"MARKET_RECONCILER_ID":         "rec-long",
+		"MARKET_RECONCILE_INTERVAL_MS": "1500",
+		"MARKET_ROLE_LEASE_TTL_MS":     "400",
+		"MARKET_LOG_SILENT":            "1",
+	})
+	var firstEpoch int64
+	waitFor(t, 3*time.Second, "reconciler lease acquired", func() (bool, error) {
+		var active bool
+		err := env.pool.QueryRow(ctx, `
+			SELECT epoch, expires_at > now() FROM market.role_leases
+			WHERE role='reconciler' AND leader_id='rec-long'`).Scan(&firstEpoch, &active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		return active, nil
+	})
+	// 900ms > TTL 400ms, still within the 1500ms interval.
+	time.Sleep(900 * time.Millisecond)
+	var leader string
+	var epoch int64
+	var active bool
+	if err := env.pool.QueryRow(ctx, `
+		SELECT leader_id, epoch, expires_at > now() FROM market.role_leases
+		WHERE role='reconciler'`).Scan(&leader, &epoch, &active); err != nil {
+		t.Fatalf("query reconciler lease: %v", err)
+	}
+	if leader != "rec-long" || epoch != firstEpoch || !active {
+		t.Fatalf("reconciler lease not kept across long interval: leader=%s epoch=%d (first %d) active=%v",
+			leader, epoch, firstEpoch, active)
+	}
+}
+
 func TestTwoReconcilerProcessesElectOneLeaderAndTakeOver(t *testing.T) {
 	env := newMPEnv(t)
 	ctx := context.Background()

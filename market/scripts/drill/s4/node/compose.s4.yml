@@ -1,0 +1,91 @@
+# P6-Sm S4c 双机部署 · Node A 基础设施（PostgreSQL 18.6 / NATS JetStream / Redis）
+#
+# Node A only (project quantsage-market-s4). Node B runs no local infrastructure.
+# PostgreSQL reuses the existing S3 host data directory /opt/quantsage/pgdata
+# and the existing quantsage role; its password comes from the 0600 runtime env
+# (never committed). PG and NATS bind the Node A private IP only; Redis stays
+# loopback-only (not in the market hot path, D7 target).
+#
+# Usage (on Node A, after sourcing /opt/quantsage/s4/config/s4.env):
+#   set -a; . /opt/quantsage/s4/config/s4.env; set +a
+#   docker compose -f /opt/quantsage/s4/config/compose.s4.yml up -d
+name: quantsage-market-s4
+
+services:
+  market-postgres:
+    image: docker.m.daocloud.io/library/postgres@sha256:77f585114c32fbca283dc835b0596f4e52b51b4c6662d7810b2f4084f60a1873
+    environment:
+      POSTGRES_USER: ${S4_PG_USER:-quantsage}
+      POSTGRES_PASSWORD: ${S4_PG_PASSWORD:?S4_PG_PASSWORD is required}
+      POSTGRES_DB: ${S4_PG_DEFAULT_DB:-quantsage_market}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      - "${S4_NODE_A_IP:?S4_NODE_A_IP is required}:5543:5432"
+    volumes:
+      - /opt/quantsage/pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 15s
+    command:
+      - postgres
+      - -c
+      - shared_buffers=4GB
+      - -c
+      - effective_cache_size=8GB
+      - -c
+      - max_connections=300
+      - -c
+      - work_mem=16MB
+      - -c
+      - maintenance_work_mem=512MB
+      - -c
+      - wal_buffers=64MB
+      - -c
+      - max_wal_size=8GB
+      - -c
+      - min_wal_size=1GB
+      - -c
+      - checkpoint_timeout=15min
+      - -c
+      - wal_compression=on
+      - -c
+      - synchronous_commit=on
+      - -c
+      - shared_preload_libraries=pg_stat_statements
+      - -c
+      - random_page_cost=1.1
+      - -c
+      - effective_io_concurrency=200
+    shm_size: 1gb
+    mem_limit: 7g
+    cpus: 4.0
+
+  market-redis:
+    # Digest pinned to the S0 compose image (not in the market hot path).
+    image: docker.m.daocloud.io/library/redis@sha256:858f009f9709ce576febc734aa78b8f6d624b82571f9ddb6bda4377c833b3499
+    command: ["redis-server", "--save", "", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "noeviction"]
+    ports:
+      - "127.0.0.1:6480:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    mem_limit: 192m
+    cpus: 0.25
+
+  market-nats:
+    # Digest pinned to the S4b compose image (nats:2.11-alpine).
+    image: docker.m.daocloud.io/library/nats@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
+    command: ["-js", "-m", "8222", "--store_dir", "/data"]
+    ports:
+      - "${S4_NODE_A_IP:?S4_NODE_A_IP is required}:4222:4222"
+      - "127.0.0.1:8222:8222"
+    volumes:
+      - /opt/quantsage/s4/natsdata:/data
+    mem_limit: 512m
+    cpus: 1.0

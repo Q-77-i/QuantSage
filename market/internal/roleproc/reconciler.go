@@ -87,13 +87,30 @@ func runReconciler(ctx context.Context, stdout, stderr io.Writer) int {
 		if ctx.Err() != nil {
 			return 0
 		}
-		if _, err := lease.lead(ctx, runOnce); err != nil && ctx.Err() == nil {
+		// Keep the leadership context (and its heartbeat) alive across the
+		// reconcile interval; default interval 30s > lease TTL 10s, so sleeping
+		// outside lead() let the lease expire between ticks.
+		ran, err := lease.lead(ctx, func(c context.Context) {
+			runOnce(c)
+			select {
+			case <-c.Done():
+			case <-time.After(interval):
+			}
+		})
+		if err != nil && ctx.Err() == nil {
 			logger.Warn("reconciler lease error", "error", err.Error())
+		}
+		if ran {
+			continue
+		}
+		wait := time.Second
+		if interval < wait {
+			wait = interval
 		}
 		select {
 		case <-ctx.Done():
 			return 0
-		case <-time.After(interval):
+		case <-time.After(wait):
 		}
 	}
 }

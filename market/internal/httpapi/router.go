@@ -42,7 +42,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 	switch r.URL.Path {
 	case "/healthz":
 		setPattern(r, "GET /healthz")
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			methodNotAllowed(w, r)
 			return
 		}
@@ -50,7 +50,7 @@ func (s *Server) dispatch(w http.ResponseWriter, r *http.Request) {
 		return
 	case "/readyz":
 		setPattern(r, "GET /readyz")
-		if r.Method != http.MethodGet {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			methodNotAllowed(w, r)
 			return
 		}
