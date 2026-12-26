@@ -67,5 +67,8 @@ func pauseMarketOnReconcileBreak(ctx context.Context, pool *pgxpool.Pool, market
 	if err := insertAudit(ctx, tx, marketID, nil, "MARKET_PAUSED", "market", marketID, "reconcile:"+runID, "", payload); err != nil {
 		return err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return err
+	}
 	return tx.Commit(ctx)
 }

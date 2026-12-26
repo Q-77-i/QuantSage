@@ -387,6 +387,9 @@ func (s *Service) ApplyAdjustment(ctx context.Context, req AdjustmentRequest) (A
 		}); err != nil {
 		return AdjustmentOutcome{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, req.MarketID, OutboxTopicAccount, "", req.TargetAccountID); err != nil {
+		return AdjustmentOutcome{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return AdjustmentOutcome{}, err
 	}
@@ -694,6 +697,30 @@ func (s *Service) RebuildProjections(ctx context.Context, marketID string, actor
 		return RebuildResult{}, err
 	}
 	res.AuditID = auditID
+	// Projection rebuild is a rare admin operation; notify every account in the
+	// market so any active private channel re-reads its balances / positions.
+	accRows, err := tx.Query(ctx, `SELECT id::text FROM market.accounts WHERE market_id=$1 ORDER BY id`, uuidParam(marketID))
+	if err != nil {
+		return RebuildResult{}, err
+	}
+	var accountIDs []string
+	for accRows.Next() {
+		var id string
+		if err := accRows.Scan(&id); err != nil {
+			accRows.Close()
+			return RebuildResult{}, err
+		}
+		accountIDs = append(accountIDs, id)
+	}
+	accRows.Close()
+	if err := accRows.Err(); err != nil {
+		return RebuildResult{}, err
+	}
+	for _, accountID := range accountIDs {
+		if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicAccount, "", accountID); err != nil {
+			return RebuildResult{}, err
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return RebuildResult{}, err
 	}

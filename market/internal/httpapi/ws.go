@@ -31,7 +31,7 @@ type wsConn struct {
 	send      chan []byte
 	done      chan struct{}
 	metrics   *metrics
-	hub       *hub
+	hub       wsHub
 
 	mu       sync.Mutex
 	subs     map[string]string
@@ -47,7 +47,7 @@ func newWSConn(conn *websocket.Conn, marketID, accountID string, m *metrics) *ws
 	}
 }
 
-func (wc *wsConn) setHub(h *hub) {
+func (wc *wsConn) setHub(h wsHub) {
 	wc.mu.Lock()
 	wc.hub = h
 	wc.mu.Unlock()
@@ -103,6 +103,12 @@ func (wc *wsConn) enqueue(msg wsMessage) {
 	if err != nil {
 		return
 	}
+	wc.enqueueRaw(payload)
+}
+
+// enqueueRaw queues an already-serialized WS message (NATS-mode fan-out uses
+// it to preserve the relay's exact payload bytes).
+func (wc *wsConn) enqueueRaw(payload []byte) {
 	wc.mu.Lock()
 	if wc.closed {
 		wc.mu.Unlock()
@@ -251,9 +257,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	wc := newWSConn(conn, marketID, accountID, s.metrics)
 	ctx, cancel := context.WithCancel(r.Context())
 	defer cancel()
-	s.hub.mu.Lock()
-	s.hub.addConnLocked(wc)
-	s.hub.mu.Unlock()
+	s.hub.addConn(wc)
 	go wc.writeLoop(ctx, s)
 
 	for {

@@ -1,7 +1,8 @@
 // Command market-core is the P6-Sm market service entrypoint.
 //
 // Local single-machine multi-process roles: api, engine, settler, controller,
-// reconciler (S1e), ai (S2b), surveillance (S2c) and strategy (S2d). Each role
+// reconciler (S1e), ai (S2b), surveillance (S2c), strategy (S2d) and relay
+// (S4b). Each role
 // is an independent OS process sharing PostgreSQL; this is local multi-process
 // operation, not multi-machine HA.
 package main
@@ -20,11 +21,11 @@ import (
 
 const version = "0.4.0-s2d"
 
-var roles = []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance", "strategy"}
+var roles = []string{"api", "engine", "settler", "ai", "controller", "reconciler", "surveillance", "strategy", "relay"}
 
 var processRoles = map[string]bool{
 	"api": true, "engine": true, "settler": true, "ai": true, "controller": true, "reconciler": true,
-	"surveillance": true, "strategy": true,
+	"surveillance": true, "strategy": true, "relay": true,
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
@@ -57,7 +58,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage: market-core <version|help|api|engine|settler|ai|controller|reconciler|surveillance>")
+	fmt.Fprintln(w, "usage: market-core <version|help|api|engine|settler|ai|controller|reconciler|surveillance|strategy|relay>")
 }
 
 func main() {

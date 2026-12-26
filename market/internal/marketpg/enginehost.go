@@ -589,6 +589,9 @@ func (h *EngineHost) ProcessNext(ctx context.Context) (engine.CommandResult, err
 		}
 	}
 
+	if err := emitEngineOutboxTx(ctx, tx, h.cfg.MarketID, commandType, result); err != nil {
+		return fail(err)
+	}
 	if h.cfg.SnapshotEvery > 0 && result.Seq%int64(h.cfg.SnapshotEvery) == 0 {
 		if err := h.saveSnapshotTx(ctx, tx, result.Seq); err != nil {
 			return fail(fmt.Errorf("save snapshot seq %d: %w", result.Seq, err))
@@ -602,6 +605,67 @@ func (h *EngineHost) ProcessNext(ctx context.Context) (engine.CommandResult, err
 		h.needsInitSnap = false
 	}
 	return result, nil
+}
+
+// emitEngineOutboxTx appends WS dirty notifications for one processed engine
+// command in the same transaction. Order commands notify the touched symbols
+// and accounts; day-level / phase / halt commands additionally notify the
+// whole market (which refreshes market.status and every active public symbol
+// channel on the relay).
+func emitEngineOutboxTx(ctx context.Context, tx pgx.Tx, marketID, commandType string, result engine.CommandResult) error {
+	symbolSet := map[string]bool{}
+	accountSet := map[string]bool{}
+	for _, ev := range result.OrderEvents {
+		if ev.Symbol != "" {
+			symbolSet[ev.Symbol] = true
+		}
+		if ev.AccountID != "" {
+			accountSet[ev.AccountID] = true
+		}
+	}
+	for _, tr := range result.Trades {
+		if tr.Symbol != "" {
+			symbolSet[tr.Symbol] = true
+		}
+		if tr.BuyerAccountID != "" {
+			accountSet[tr.BuyerAccountID] = true
+		}
+		if tr.SellerAccountID != "" {
+			accountSet[tr.SellerAccountID] = true
+		}
+	}
+	for _, task := range result.Tasks {
+		if task.AccountID != "" {
+			accountSet[task.AccountID] = true
+		}
+	}
+	broad := commandType != string(engine.CommandSubmitOrder) && commandType != string(engine.CommandCancelOrder)
+	if broad {
+		if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+			return err
+		}
+	}
+	symbols := make([]string, 0, len(symbolSet))
+	for sym := range symbolSet {
+		symbols = append(symbols, sym)
+	}
+	sort.Strings(symbols)
+	for _, sym := range symbols {
+		if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicSymbol, sym, ""); err != nil {
+			return err
+		}
+	}
+	accounts := make([]string, 0, len(accountSet))
+	for acc := range accountSet {
+		accounts = append(accounts, acc)
+	}
+	sort.Strings(accounts)
+	for _, acc := range accounts {
+		if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicAccount, "", acc); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // dbOrderStatus maps an engine order state onto the persisted order status

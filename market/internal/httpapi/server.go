@@ -39,13 +39,19 @@ type Config struct {
 	CloseWait time.Duration
 	Logger    *slog.Logger
 	Now       func() time.Time
+	// S4b NATS-mode WebSocket fan-out (optional; empty NATSURL keeps the S1d
+	// in-process polling hub).
+	NATSURL          string
+	InstanceID       string
+	WSControlTimeout time.Duration
+	WSInterestTTL    time.Duration
 }
 
 // Server serves the login-gated market REST API and WebSocket hub.
 type Server struct {
 	cfg            Config
 	svc            *marketpg.Service
-	hub            *hub
+	hub            wsHub
 	metrics        *metrics
 	logger         *slog.Logger
 	now            func() time.Time
@@ -100,8 +106,15 @@ func NewServer(cfg Config) (*Server, error) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	s.cancel = cancel
-	s.hub = newHub(cfg.Pool, s.svc, cfg.WSHistory, cfg.WSPollInterval, s.metrics, s.logger)
-	s.hub.start(ctx)
+	if strings.TrimSpace(cfg.NATSURL) != "" {
+		nh := newNATSHub(cfg, s.svc, s.metrics, s.logger)
+		s.hub = nh
+		nh.start(ctx)
+	} else {
+		h := newHub(cfg.Pool, s.svc, cfg.WSHistory, cfg.WSPollInterval, s.metrics, s.logger)
+		s.hub = h
+		h.start(ctx)
+	}
 	return s, nil
 }
 

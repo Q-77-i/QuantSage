@@ -318,6 +318,9 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 		if err := rejectOrderWithDetailTx(ctx, tx, req.OrderID, code, reason, detail); err != nil {
 			return OrderView{}, err
 		}
+		if err := emitOutboxTx(ctx, tx, req.MarketID, OutboxTopicAccount, "", req.AccountID); err != nil {
+			return OrderView{}, err
+		}
 		if err := tx.Commit(ctx); err != nil {
 			return OrderView{}, err
 		}
@@ -570,6 +573,9 @@ func (s *Service) SubmitOrder(ctx context.Context, req SubmitOrderRequest) (Orde
 	if err := enqueueEngineCommandTx(ctx, tx, req.MarketID, shardID, cmd); err != nil {
 		return OrderView{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, req.MarketID, OutboxTopicAccount, "", req.AccountID); err != nil {
+		return OrderView{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return OrderView{}, err
 	}
@@ -672,6 +678,9 @@ func (s *Service) RequestCancel(ctx context.Context, marketID, accountID, orderI
 	if err := enqueueEngineCommandTx(ctx, tx, marketID, view.ShardID, cmd); err != nil {
 		return OrderView{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicAccount, "", accountID); err != nil {
+		return OrderView{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return OrderView{}, err
 	}
@@ -752,6 +761,9 @@ func (s *Service) SetPhase(ctx context.Context, marketID string, phase engine.Ph
 		}); err != nil {
 			return err
 		}
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }
@@ -837,6 +849,9 @@ func (s *Service) setSymbolStatus(ctx context.Context, marketID, symbol, status,
 		}); err != nil {
 			return err
 		}
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicSymbol, symbol, ""); err != nil {
+		return err
 	}
 	return tx.Commit(ctx)
 }

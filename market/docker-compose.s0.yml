@@ -41,8 +41,8 @@ services:
     cpus: 0.25
 
   market-nats:
-    # Draft: pin digest/version before S1 network tests.
-    image: nats:2.11-alpine
+    # Digest pinned in S4b (nats:2.11-alpine).
+    image: nats:2.11-alpine@sha256:e4bf19f15fd3218814a4e3c9e0064e1334bd8aa20d5984b9f1a0afd084f8cc00
     command: ["-js", "-m", "8222", "--store_dir", "/data"]
     ports:
       - "127.0.0.1:${MARKET_NATS_HOST_PORT:-4223}:4222"

@@ -39,6 +39,8 @@ func Run(ctx context.Context, role string, stdout, stderr io.Writer) int {
 		return runSurveillance(ctx, stdout, stderr)
 	case "strategy":
 		return runStrategy(ctx, stdout, stderr)
+	case "relay":
+		return runRelay(ctx, stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown role %q\n", role)
 		return 2

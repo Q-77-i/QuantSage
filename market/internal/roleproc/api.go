@@ -49,15 +49,27 @@ func runAPI(ctx context.Context, stdout, stderr io.Writer) int {
 	} else {
 		closeWait = envDurationMS("MARKET_CLOSE_WAIT_MS", 10*time.Second)
 	}
+	instanceID := strings.TrimSpace(os.Getenv("MARKET_API_INSTANCE_ID"))
+	if instanceID == "" {
+		host, _ := os.Hostname()
+		if host == "" {
+			host = "api"
+		}
+		instanceID = host + "-" + marketpg.NewUUID()[:8]
+	}
 	srv, err := httpapi.NewServer(httpapi.Config{
-		Pool:           pool,
-		JWTSecret:      []byte(secret),
-		CORSOrigins:    splitEnv("MARKET_CORS_ORIGINS", "http://127.0.0.1:3001,http://localhost:3001"),
-		WSHistory:      envInt("MARKET_WS_HISTORY", 256),
-		WSPollInterval: envDurationMS("MARKET_WS_POLL_INTERVAL_MS", 200*time.Millisecond),
-		Drain:          drain,
-		CloseWait:      closeWait,
-		Logger:         newLogger(stderr),
+		Pool:             pool,
+		JWTSecret:        []byte(secret),
+		CORSOrigins:      splitEnv("MARKET_CORS_ORIGINS", "http://127.0.0.1:3001,http://localhost:3001"),
+		WSHistory:        envInt("MARKET_WS_HISTORY", 256),
+		WSPollInterval:   envDurationMS("MARKET_WS_POLL_INTERVAL_MS", 200*time.Millisecond),
+		Drain:            drain,
+		CloseWait:        closeWait,
+		Logger:           newLogger(stderr),
+		NATSURL:          strings.TrimSpace(os.Getenv("MARKET_NATS_URL")),
+		InstanceID:       instanceID,
+		WSControlTimeout: envDurationMS("MARKET_WS_CONTROL_TIMEOUT_MS", 2*time.Second),
+		WSInterestTTL:    envDurationMS("MARKET_WS_INTEREST_TTL_MS", 15*time.Second),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "init server: %v\n", err)

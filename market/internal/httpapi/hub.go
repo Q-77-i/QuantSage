@@ -2,13 +2,8 @@ package httpapi
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
-	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -16,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"quantsage/market/internal/marketpg"
+	"quantsage/market/internal/wsstate"
 )
 
 type wsMessage struct {
@@ -28,85 +24,35 @@ type wsMessage struct {
 
 func wsNow() string { return time.Now().UTC().Format("2006-01-02T15:04:05.000Z") }
 
-type channelSpec struct {
-	Channel   string
-	Kind      string
-	Symbol    string
-	MarketID  string
-	AccountID string
-	Key       string
-}
+type channelSpec = wsstate.Spec
 
 func parseChannelSpec(marketID, accountID, channel string) (channelSpec, *apiError) {
-	spec := channelSpec{Channel: channel, MarketID: marketID, AccountID: accountID}
-	switch {
-	case channel == "market.status":
-		spec.Kind = "market_status"
-	case strings.HasPrefix(channel, "book."):
-		spec.Kind = "book"
-		spec.Symbol = strings.TrimPrefix(channel, "book.")
-	case strings.HasPrefix(channel, "trades."):
-		spec.Kind = "trades"
-		spec.Symbol = strings.TrimPrefix(channel, "trades.")
-	case strings.HasPrefix(channel, "bars.1m."):
-		spec.Kind = "bars1m"
-		spec.Symbol = strings.TrimPrefix(channel, "bars.1m.")
-	case channel == "private.orders":
-		spec.Kind = "private_orders"
-	case channel == "private.account":
-		spec.Kind = "private_account"
-	default:
-		return spec, &apiError{Status: 400, Code: "UNKNOWN_CHANNEL", Message: "未知频道 " + channel}
+	spec, err := wsstate.ParseChannelSpec(marketID, accountID, channel)
+	if err != nil {
+		return spec, &apiError{Status: err.Status, Code: err.Code, Message: err.Message}
 	}
-	if (spec.Kind == "private_orders" || spec.Kind == "private_account") && accountID == "" {
-		return spec, &apiError{Status: 403, Code: "ACCOUNT_NOT_JOINED", Message: "私有频道需要先加入本赛季"}
-	}
-	if spec.Kind == "book" || spec.Kind == "trades" || spec.Kind == "bars1m" {
-		if spec.Symbol == "" || strings.Contains(spec.Symbol, ".") {
-			return spec, &apiError{Status: 400, Code: "UNKNOWN_CHANNEL", Message: "频道缺少合法标的"}
-		}
-	}
-	spec.Key = marketID + "|" + accountID + "|" + channel
 	return spec, nil
 }
 
-type orderStateKey struct {
-	status     string
-	filledQty  int64
-	remainQty  int64
-	resCash    int64
-	resSec     int64
-	rejectCode string
-}
-
-func orderKeyFromView(o marketpg.OrderPublicView) orderStateKey {
-	return orderStateKey{
-		status: o.Status, filledQty: o.FilledQty, remainQty: o.RemainingQty,
-		resCash: o.Reservation.CashCents, resSec: o.Reservation.SecurityShares,
-		rejectCode: o.RejectCode,
-	}
-}
-
-func hashJSON(v any) string {
-	b, _ := json.Marshal(v)
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:])
-}
-
-func eventIDFor(prefix, key string) string {
-	sum := sha256.Sum256([]byte(prefix + "|" + key))
-	return hex.EncodeToString(sum[:8])
-}
-
 type channelState struct {
-	spec         channelSpec
-	seq          int64
-	history      []wsMessage
-	subscribers  map[*wsConn]bool
-	lastHash     string
-	snapshotData any
-	seenTrades   map[string]bool
-	orderStates  map[string]orderStateKey
+	spec        channelSpec
+	seq         int64
+	history     []wsMessage
+	subscribers map[*wsConn]bool
+	state       *wsstate.State
+}
+
+// wsHub is the WS backend contract used by ws.go. Local mode uses *hub
+// (in-process polling); NATS mode uses *natsHub (relay + JetStream fanout).
+type wsHub interface {
+	start(ctx context.Context)
+	addConn(wc *wsConn)
+	removeConn(wc *wsConn)
+	sendError(wc *wsConn, channel, code, message string)
+	sendResyncRequired(wc *wsConn)
+	subscribe(ctx context.Context, wc *wsConn, marketID, accountID string, channels []string, lastSeq map[string]int64)
+	unsubscribe(wc *wsConn, channels []string)
+	resync(ctx context.Context, wc *wsConn, channels []string)
 }
 
 type hub struct {
@@ -176,8 +122,10 @@ func (h *hub) publishSnapshotLocked(st *channelState, data any, increment bool) 
 	if increment {
 		st.seq++
 	}
-	st.snapshotData = data
-	st.lastHash = hashJSON(data)
+	if st.state != nil {
+		st.state.SnapshotData = data
+		st.state.LastHash = wsstate.HashJSON(data)
+	}
 	msg := wsMessage{Type: "snapshot", Channel: st.spec.Channel, Seq: st.seq, Ts: wsNow(), Data: data}
 	h.appendHistoryLocked(st, msg)
 	h.broadcastLocked(st, msg)
@@ -206,209 +154,28 @@ func (h *hub) sendResyncRequiredLocked(conn *wsConn, st *channelState, reason st
 
 // buildInitialStateLocked computes the first snapshot for a newly created channel.
 func (h *hub) buildInitialStateLocked(ctx context.Context, st *channelState) error {
-	switch st.spec.Kind {
-	case "book":
-		view, err := h.svc.Orderbook(ctx, st.spec.MarketID, st.spec.Symbol, 20)
-		if err != nil {
-			return err
-		}
-		data := map[string]any{
-			"symbol": st.spec.Symbol, "bids": view.Bids, "asks": view.Asks,
-			"prev_close": view.PrevClose, "last_price": view.LastPrice,
-			"engine_seq": view.Seq, "ts": view.Ts,
-		}
-		st.snapshotData = data
-		st.lastHash = hashJSON(data)
-	case "trades":
-		items, _, err := h.svc.SymbolTrades(ctx, st.spec.MarketID, st.spec.Symbol, "", 50)
-		if err != nil {
-			return err
-		}
-		st.seenTrades = map[string]bool{}
-		for _, t := range items {
-			st.seenTrades[t.TradeID] = true
-		}
-		st.snapshotData = map[string]any{"symbol": st.spec.Symbol, "trades": items}
-		st.lastHash = hashJSON(st.snapshotData)
-	case "bars1m":
-		items, err := h.svc.SymbolBars(ctx, st.spec.MarketID, st.spec.Symbol, "1m", "", "")
-		if err != nil {
-			return err
-		}
-		data := map[string]any{"symbol": st.spec.Symbol, "interval": "1m", "bars": items}
-		st.snapshotData = data
-		st.lastHash = hashJSON(data)
-	case "market_status":
-		detail, err := h.svc.GetMarket(ctx, st.spec.MarketID)
-		if err != nil {
-			return err
-		}
-		data := map[string]any{
-			"market_id": detail.ID, "status": detail.Status, "phase": detail.Phase,
-			"phase_seq": detail.PhaseSeq, "trade_date": detail.TradeDate,
-		}
-		st.snapshotData = data
-		st.lastHash = hashJSON(data)
-	case "private_orders":
-		items, _, err := h.svc.AccountOrders(ctx, st.spec.MarketID, st.spec.AccountID, "", "", "", "", "", 100)
-		if err != nil {
-			return err
-		}
-		st.orderStates = map[string]orderStateKey{}
-		for _, o := range items {
-			st.orderStates[o.OrderID] = orderKeyFromView(o)
-		}
-		st.snapshotData = map[string]any{"account_id": st.spec.AccountID, "orders": items}
-		st.lastHash = hashJSON(st.snapshotData)
-	case "private_account":
-		sum, err := h.svc.AccountSummary(ctx, st.spec.MarketID, st.spec.AccountID)
-		if err != nil {
-			return err
-		}
-		st.snapshotData = sum
-		st.lastHash = hashJSON(sum)
-	default:
-		return errors.New("unsupported channel kind")
+	state, err := wsstate.BuildSnapshot(ctx, h.svc, st.spec)
+	if err != nil {
+		return err
 	}
+	st.state = state
 	return nil
 }
 
 // refreshLocked pulls the latest PG projection for a channel and publishes a
 // delta when the derived state changed.
 func (h *hub) refreshLocked(ctx context.Context, st *channelState) error {
-	switch st.spec.Kind {
-	case "book":
-		view, err := h.svc.Orderbook(ctx, st.spec.MarketID, st.spec.Symbol, 20)
-		if err != nil {
+	if st.state == nil {
+		if err := h.buildInitialStateLocked(ctx, st); err != nil {
 			return err
 		}
-		data := map[string]any{
-			"symbol": st.spec.Symbol, "bids": view.Bids, "asks": view.Asks,
-			"prev_close": view.PrevClose, "last_price": view.LastPrice,
-			"engine_seq": view.Seq, "ts": view.Ts,
-		}
-		if hashJSON(data) != st.lastHash {
-			st.snapshotData = data
-			st.lastHash = hashJSON(data)
-			h.publishDeltaLocked(st, data)
-		}
-	case "bars1m":
-		items, err := h.svc.SymbolBars(ctx, st.spec.MarketID, st.spec.Symbol, "1m", "", "")
-		if err != nil {
-			return err
-		}
-		data := map[string]any{"symbol": st.spec.Symbol, "interval": "1m", "bars": items}
-		if hashJSON(data) != st.lastHash {
-			st.snapshotData = data
-			st.lastHash = hashJSON(data)
-			h.publishDeltaLocked(st, data)
-		}
-	case "market_status":
-		detail, err := h.svc.GetMarket(ctx, st.spec.MarketID)
-		if err != nil {
-			return err
-		}
-		data := map[string]any{
-			"market_id": detail.ID, "status": detail.Status, "phase": detail.Phase,
-			"phase_seq": detail.PhaseSeq, "trade_date": detail.TradeDate,
-		}
-		if hashJSON(data) != st.lastHash {
-			st.snapshotData = data
-			st.lastHash = hashJSON(data)
-			h.publishDeltaLocked(st, data)
-		}
-	case "trades":
-		items, _, err := h.svc.SymbolTrades(ctx, st.spec.MarketID, st.spec.Symbol, "", 100)
-		if err != nil {
-			return err
-		}
-		if st.seenTrades == nil {
-			st.seenTrades = map[string]bool{}
-		}
-		var fresh []marketpg.TradeView
-		for _, t := range items {
-			if !st.seenTrades[t.TradeID] {
-				fresh = append(fresh, t)
-			}
-		}
-		if len(st.seenTrades) > 1000 {
-			st.seenTrades = map[string]bool{}
-			for _, t := range items {
-				st.seenTrades[t.TradeID] = true
-			}
-		}
-		if len(fresh) > 0 {
-			for _, t := range fresh {
-				st.seenTrades[t.TradeID] = true
-			}
-			sort.Slice(fresh, func(i, j int) bool {
-				if fresh[i].EngineSeq != fresh[j].EngineSeq {
-					return fresh[i].EngineSeq < fresh[j].EngineSeq
-				}
-				return fresh[i].TradeID < fresh[j].TradeID
-			})
-			// Maintain the latest 50 trades (newest first) for future snapshots.
-			all := append([]marketpg.TradeView{}, items...)
-			if len(all) > 50 {
-				all = all[:50]
-			}
-			st.snapshotData = map[string]any{"symbol": st.spec.Symbol, "trades": all}
-			st.lastHash = hashJSON(st.snapshotData)
-			h.publishDeltaLocked(st, map[string]any{"symbol": st.spec.Symbol, "trades": fresh})
-		}
-	case "private_orders":
-		items, _, err := h.svc.AccountOrders(ctx, st.spec.MarketID, st.spec.AccountID, "", "", "", "", "", 100)
-		if err != nil {
-			return err
-		}
-		if st.orderStates == nil {
-			st.orderStates = map[string]orderStateKey{}
-		}
-		var events []map[string]any
-		seen := map[string]bool{}
-		// Oldest first for deterministic delta ordering.
-		for i := len(items) - 1; i >= 0; i-- {
-			o := items[i]
-			key := orderKeyFromView(o)
-			seen[o.OrderID] = true
-			if prev, ok := st.orderStates[o.OrderID]; !ok || prev != key {
-				st.orderStates[o.OrderID] = key
-				events = append(events, map[string]any{
-					"event_id": eventIDFor(o.OrderID, fmt.Sprintf("%s|%d|%d|%d|%d|%s", o.Status, o.FilledQty, o.RemainingQty, o.Reservation.CashCents, o.Reservation.SecurityShares, o.RejectCode)),
-					"order_id": o.OrderID, "client_order_id": o.ClientOrderID, "symbol": o.Symbol,
-					"side": o.Side, "order_type": o.OrderType, "tif": o.TIF, "price": o.Price,
-					"qty": o.Qty, "filled_qty": o.FilledQty, "remaining_qty": o.RemainingQty,
-					"status": o.Status, "status_label": o.StatusLabel, "reserved": o.Reservation,
-					"reject_code": o.RejectCode, "reject_reason": o.RejectReason,
-					"updated_at": o.UpdatedAt,
-				})
-			}
-		}
-		for id := range st.orderStates {
-			if !seen[id] {
-				delete(st.orderStates, id)
-			}
-		}
-		if len(events) > 0 {
-			st.snapshotData = map[string]any{"account_id": st.spec.AccountID, "orders": items}
-			st.lastHash = hashJSON(st.snapshotData)
-			h.publishDeltaLocked(st, map[string]any{"account_id": st.spec.AccountID, "events": events})
-		}
-	case "private_account":
-		sum, err := h.svc.AccountSummary(ctx, st.spec.MarketID, st.spec.AccountID)
-		if err != nil {
-			return err
-		}
-		sum.Replayed = false
-		if hashJSON(sum) != st.lastHash {
-			st.snapshotData = sum
-			st.lastHash = hashJSON(sum)
-			h.publishDeltaLocked(st, map[string]any{
-				"event_id": eventIDFor("account", hashJSON(sum)), "account": sum,
-			})
-		}
-	default:
-		return errors.New("unsupported channel kind")
+	}
+	changed, delta, err := wsstate.Refresh(ctx, h.svc, st.state)
+	if err != nil {
+		return err
+	}
+	if changed {
+		h.publishDeltaLocked(st, delta)
 	}
 	return nil
 }
@@ -440,13 +207,15 @@ func (h *hub) ensureChannelLocked(ctx context.Context, spec channelSpec) (*chann
 	if err := h.buildInitialStateLocked(ctx, st); err != nil {
 		return nil, err
 	}
-	msg := wsMessage{Type: "snapshot", Channel: spec.Channel, Seq: st.seq, Ts: wsNow(), Data: st.snapshotData}
+	msg := wsMessage{Type: "snapshot", Channel: spec.Channel, Seq: st.seq, Ts: wsNow(), Data: st.state.SnapshotData}
 	st.history = append(st.history, msg)
 	h.channels[spec.Key] = st
 	return st, nil
 }
 
-func (h *hub) addConnLocked(conn *wsConn) {
+func (h *hub) addConn(conn *wsConn) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
 	h.conns[conn] = true
 	conn.setHub(h)
 }
@@ -490,7 +259,7 @@ func (h *hub) subscribe(ctx context.Context, conn *wsConn, marketID, accountID s
 			last = lastSeq[channel]
 		}
 		if last <= 0 {
-			conn.enqueue(wsMessage{Type: "snapshot", Channel: channel, Seq: st.seq, Ts: wsNow(), Data: st.snapshotData})
+			conn.enqueue(wsMessage{Type: "snapshot", Channel: channel, Seq: st.seq, Ts: wsNow(), Data: st.state.SnapshotData})
 			continue
 		}
 		if last > st.seq {
@@ -547,7 +316,7 @@ func (h *hub) resync(ctx context.Context, conn *wsConn, channels []string) {
 				h.sendError(conn, channel, "RESYNC_FAILED", "重同步失败")
 				continue
 			}
-			conn.enqueue(wsMessage{Type: "snapshot", Channel: channel, Seq: st.seq, Ts: wsNow(), Data: st.snapshotData})
+			conn.enqueue(wsMessage{Type: "snapshot", Channel: channel, Seq: st.seq, Ts: wsNow(), Data: st.state.SnapshotData})
 			continue
 		}
 		st, exists := h.channels[key]
@@ -558,7 +327,7 @@ func (h *hub) resync(ctx context.Context, conn *wsConn, channels []string) {
 			h.logger.Warn("ws refresh on resync failed", "channel", channel, "error", err.Error())
 			continue
 		}
-		h.publishSnapshotLocked(st, st.snapshotData, true)
+		h.publishSnapshotLocked(st, st.state.SnapshotData, true)
 	}
 }
 

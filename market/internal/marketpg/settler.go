@@ -558,6 +558,14 @@ func (s *Settler) settleTradeTx(ctx context.Context, tx pgx.Tx, task *settlement
 		sellFees.CommissionCents, sellFees.StampTaxCents, realizedTotal); err != nil {
 		return err
 	}
+	if err := emitOutboxTx(ctx, tx, tr.MarketID, OutboxTopicAccount, "", tr.BuyAccountID); err != nil {
+		return err
+	}
+	if tr.SellAccountID != tr.BuyAccountID {
+		if err := emitOutboxTx(ctx, tx, tr.MarketID, OutboxTopicAccount, "", tr.SellAccountID); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -767,6 +775,9 @@ func (s *Settler) releaseReservationTx(ctx context.Context, tx pgx.Tx, task *set
 		UPDATE market.reservations
 		SET cash_remaining=0, security_remaining=0, status='released', updated_at=now()
 		WHERE id=$1`, uuidParam(res.ID)); err != nil {
+		return err
+	}
+	if err := emitOutboxTx(ctx, tx, res.MarketID, OutboxTopicAccount, "", res.AccountID); err != nil {
 		return err
 	}
 	return nil

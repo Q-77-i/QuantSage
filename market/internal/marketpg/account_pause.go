@@ -113,6 +113,9 @@ func pauseAccountTx(ctx context.Context, tx pgx.Tx, marketID, accountID string, 
 	}); err != nil {
 		return AccountPauseResult{}, false, err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicAccount, "", accountID); err != nil {
+		return AccountPauseResult{}, false, err
+	}
 	return AccountPauseResult{MarketID: marketID, AccountID: accountID, Status: "frozen", CancelledOrders: cancelled}, true, nil
 }
 
@@ -190,6 +193,9 @@ func (s *Service) ResumeAccount(ctx context.Context, marketID, accountID string,
 	if err := insertAudit(ctx, tx, marketID, actorPtrFor(actorUserID), "ACCOUNT_RESUMED", "account", accountID, requestID, "", map[string]any{
 		"account_id": accountID, "owner_type": ownerType,
 	}); err != nil {
+		return AccountPauseResult{}, err
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicAccount, "", accountID); err != nil {
 		return AccountPauseResult{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {

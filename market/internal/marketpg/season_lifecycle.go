@@ -312,6 +312,9 @@ func (s *Service) AdvanceTradingDay(ctx context.Context, marketID string, actorU
 	}); err != nil {
 		return NextDayResult{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return NextDayResult{}, err
+	}
 	var newPhaseSeq int64
 	var newPhase, newStatus string
 	if err := tx.QueryRow(ctx, `
@@ -584,6 +587,9 @@ func (s *Service) SettleSeason(ctx context.Context, marketID string, actorUserID
 	}); err != nil {
 		return SettleResult{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return SettleResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return SettleResult{}, err
 	}
@@ -650,6 +656,9 @@ func (s *Service) ArchiveSeason(ctx context.Context, marketID string, actorUserI
 		return ArchiveResult{}, err
 	}
 	if err := insertAudit(ctx, tx, marketID, actorPtrFor(actorUserID), "SEASON_ARCHIVED", "market", marketID, requestID, "", map[string]any{}); err != nil {
+		return ArchiveResult{}, err
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
 		return ArchiveResult{}, err
 	}
 	var ts time.Time

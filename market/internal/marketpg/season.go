@@ -499,6 +499,9 @@ func (s *Service) OpenMarket(ctx context.Context, marketID, phase string, actorU
 	}); err != nil {
 		return MarketStateView{}, err
 	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return MarketStateView{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return MarketStateView{}, err
 	}
@@ -586,6 +589,9 @@ func (s *Service) SetMarketPhase(ctx context.Context, marketID, phase string, ac
 	if err := insertAudit(ctx, tx, marketID, &actor, "MARKET_PHASE_CHANGED", "market", marketID, requestID, "", map[string]any{
 		"from": current, "to": phase, "trade_date": tradeDate,
 	}); err != nil {
+		return MarketStateView{}, err
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
 		return MarketStateView{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -686,6 +692,9 @@ func (s *Service) togglePause(ctx context.Context, marketID string, actorUserID 
 	}
 	actor := actorUserID
 	if err := insertAudit(ctx, tx, marketID, &actor, action, "market", marketID, requestID, "", payload); err != nil {
+		return MarketStateView{}, err
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
 		return MarketStateView{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -806,6 +815,9 @@ func (s *Service) RequestCloseDay(ctx context.Context, marketID string, actorUse
 		return CloseDayResult{}, err
 	}
 	result.FreezingAt = tsPtr(freezing)
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
+		return CloseDayResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return CloseDayResult{}, err
 	}
@@ -1225,6 +1237,9 @@ func (s *Service) finalizeDayClose(ctx context.Context, marketID string, actorUs
 	if err := insertAudit(ctx, tx, marketID, actorPtr, "MARKET_DAY_CLOSED", "market", marketID, requestID, "", map[string]any{
 		"trade_date": tradeDate, "is_last_day": isLast, "accounts": len(accounts), "equity_rows": eqRows, "status": newStatus,
 	}); err != nil {
+		return CloseDayResult{}, err
+	}
+	if err := emitOutboxTx(ctx, tx, marketID, OutboxTopicMarket, "", ""); err != nil {
 		return CloseDayResult{}, err
 	}
 	if err := tx.QueryRow(ctx, `
