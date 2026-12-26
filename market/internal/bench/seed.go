@@ -32,6 +32,7 @@ type SeedFile struct {
 	AdminToken    string         `json:"admin_token"`
 	Humans        []SeedHuman    `json:"humans"`
 	AITargets     []SeedAITarget `json:"ai_targets"`
+	SeedShares    int64          `json:"seed_shares,omitempty"`
 }
 
 // SeedSymbol is one synthetic benchmark symbol with its frozen price band.
@@ -105,6 +106,7 @@ type seedOptions struct {
 	symbols    int
 	humans     int
 	aiTotal    int
+	seedShares int64
 	shards     int
 	tradeDate  string
 	jwtSecret  string
@@ -136,6 +138,7 @@ func RunSeed(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	fs.IntVar(&opts.symbols, "symbols", 10, "number of synthetic symbols (1..100)")
 	fs.IntVar(&opts.humans, "humans", 10, "number of simulated human accounts (1..256)")
 	fs.IntVar(&opts.aiTotal, "ai-total", 0, "total AI participants (0..1000; proportional to S2e calibration mix)")
+	fs.Int64Var(&opts.seedShares, "seed-shares", 0, "initial sellable shares issued to every human account per symbol (benchmark fixture; multiple of 100)")
 	fs.IntVar(&opts.shards, "shards", 1, "number of shards used to assign symbols")
 	fs.StringVar(&opts.tradeDate, "trade-date", "2027-01-04", "single benchmark trading day (YYYY-MM-DD)")
 	fs.StringVar(&opts.jwtSecret, "jwt-secret", os.Getenv("JWT_SECRET"), "HS256 session secret (>=32 bytes)")
@@ -233,6 +236,9 @@ func validateSeedOptions(opts *seedOptions) error {
 	if opts.aiTotal < 0 || opts.aiTotal > 1000 {
 		return fmt.Errorf("--ai-total must be within 0..1000")
 	}
+	if opts.seedShares < 0 || opts.seedShares%100 != 0 {
+		return fmt.Errorf("--seed-shares must be a non-negative multiple of 100")
+	}
 	if opts.shards < 1 {
 		return fmt.Errorf("--shards must be positive")
 	}
@@ -321,6 +327,16 @@ func seedDatabase(ctx context.Context, dbURL, dbName string, opts seedOptions, n
 		if err != nil {
 			return SeedFile{}, err
 		}
+		if opts.seedShares > 0 {
+			for _, sym := range symbols {
+				if _, err := svc.IssueInitialShares(ctx, marketpg.IssueInitialSharesRequest{
+					MarketID: mkt.ID, AccountID: acct.AccountID, Symbol: sym.Symbol,
+					Qty: opts.seedShares, BuyDate: opts.tradeDate, SellableDate: opts.tradeDate,
+				}); err != nil {
+					return SeedFile{}, fmt.Errorf("IssueInitialShares human %d %s: %w", i+1, sym.Symbol, err)
+				}
+			}
+		}
 		humans = append(humans, SeedHuman{UserID: uid, Email: email, AccountID: acct.AccountID, Token: tok})
 	}
 	return SeedFile{
@@ -335,6 +351,7 @@ func seedDatabase(ctx context.Context, dbURL, dbName string, opts seedOptions, n
 		AdminToken:    adminToken,
 		Humans:        humans,
 		AITargets:     aiTargets,
+		SeedShares:    opts.seedShares,
 	}, nil
 }
 

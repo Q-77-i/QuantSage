@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -20,7 +21,32 @@ type shardKey struct {
 	shard  int
 }
 
-func pendingShards(ctx context.Context, pool *pgxpool.Pool) ([]shardKey, error) {
+// parseShardFilter parses the optional MARKET_ENGINE_SHARDS filter (comma
+// separated non-negative shard ids). Empty means all shards (legacy behavior).
+func parseShardFilter(raw string) (map[int]bool, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	out := map[int]bool{}
+	for _, part := range strings.Split(raw, ",") {
+		p := strings.TrimSpace(part)
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 0 {
+			return nil, fmt.Errorf("invalid MARKET_ENGINE_SHARDS entry %q", p)
+		}
+		out[n] = true
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("MARKET_ENGINE_SHARDS has no shard ids")
+	}
+	return out, nil
+}
+
+func pendingShards(ctx context.Context, pool *pgxpool.Pool, allowed map[int]bool) ([]shardKey, error) {
 	rows, err := pool.Query(ctx, `
 		SELECT DISTINCT market_id::text, shard_id FROM market.engine_commands
 		WHERE status='pending' ORDER BY market_id, shard_id`)
@@ -34,9 +60,39 @@ func pendingShards(ctx context.Context, pool *pgxpool.Pool) ([]shardKey, error) 
 		if err := rows.Scan(&k.market, &k.shard); err != nil {
 			return nil, err
 		}
+		if allowed != nil && !allowed[k.shard] {
+			continue
+		}
 		out = append(out, k)
 	}
 	return out, rows.Err()
+}
+
+// engineBatchHost is the subset of *marketpg.EngineHost used by the engine
+// role's batch drain loop.
+type engineBatchHost interface {
+	RenewLease(context.Context) error
+	ProcessAll(context.Context, int) (int, error)
+}
+
+// drainPendingBatches processes pending commands in batches and renews the
+// shard lease before every batch. Renewing only once per poll tick lets a
+// sustained backlog outlive the lease TTL (observed on the S3b cloud host:
+// lease loss + fencing reload every ~10s while backlog kept the inner loop
+// busy), so renewal must happen inside this loop.
+func drainPendingBatches(ctx context.Context, host engineBatchHost, batch int) error {
+	for {
+		if err := host.RenewLease(ctx); err != nil {
+			return err
+		}
+		n, err := host.ProcessAll(ctx, batch)
+		if err != nil {
+			return err
+		}
+		if n < batch {
+			return nil
+		}
+	}
 }
 
 func runEngine(ctx context.Context, stdout, stderr io.Writer) int {
@@ -55,6 +111,11 @@ func runEngine(ctx context.Context, stdout, stderr io.Writer) int {
 		leaderID = "engine-" + marketpg.NewUUID()
 	}
 	leaseTTL := envDurationMS("MARKET_LEASE_TTL_MS", 10*time.Second)
+	shardFilter, err := parseShardFilter(os.Getenv("MARKET_ENGINE_SHARDS"))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
 	poll := envDurationMS("MARKET_ENGINE_POLL_MS", 100*time.Millisecond)
 	snapshotEvery := envInt("MARKET_SNAPSHOT_EVERY", 100)
 	batch := envInt("MARKET_ENGINE_BATCH", 100)
@@ -68,7 +129,7 @@ func runEngine(ctx context.Context, stdout, stderr io.Writer) int {
 		})
 	}()
 	tick := func() {
-		pending, err := pendingShards(ctx, pool)
+		pending, err := pendingShards(ctx, pool, shardFilter)
 		if err != nil {
 			if ctx.Err() == nil {
 				logger.Warn("engine list pending shards failed", "error", err.Error())
@@ -126,19 +187,12 @@ func runEngine(ctx context.Context, stdout, stderr io.Writer) int {
 				}
 				continue
 			}
-			for {
-				n, err := host.ProcessAll(ctx, batch)
-				if err != nil {
-					if errors.Is(err, marketpg.ErrLeaseLost) {
-						delete(hosts, key)
-						logger.Info("engine fencing rejected stale leader", "leader", leaderID, "market", key.market, "shard", key.shard)
-					} else if ctx.Err() == nil {
-						logger.Warn("engine process failed", "market", key.market, "shard", key.shard, "error", err.Error())
-					}
-					break
-				}
-				if n < batch {
-					break
+			if err := drainPendingBatches(ctx, host, batch); err != nil {
+				if errors.Is(err, marketpg.ErrLeaseLost) {
+					delete(hosts, key)
+					logger.Info("engine fencing rejected stale leader", "leader", leaderID, "market", key.market, "shard", key.shard)
+				} else if ctx.Err() == nil {
+					logger.Warn("engine process failed", "market", key.market, "shard", key.shard, "error", err.Error())
 				}
 			}
 		}

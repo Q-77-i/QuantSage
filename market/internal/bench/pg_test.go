@@ -20,7 +20,7 @@ func TestSeedAndCleanupPG(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunSeed(ctx, []string{
 		"--admin-dsn", dsn, "--out-dir", dir, "--symbols", "2", "--humans", "2",
-		"--ai-total", "2", "--jwt-secret", "0123456789abcdef0123456789abcdef",
+		"--ai-total", "2", "--seed-shares", "1000", "--jwt-secret", "0123456789abcdef0123456789abcdef",
 	}, &stdout, &stderr)
 	if code != 0 {
 		t.Fatalf("RunSeed code=%d stderr=%s", code, stderr.String())
@@ -52,6 +52,9 @@ func TestSeedAndCleanupPG(t *testing.T) {
 	if sf.Symbols[0].LimitUp != 1100 || sf.Symbols[0].LimitDown != 900 {
 		t.Fatalf("limit band = %+v", sf.Symbols[0])
 	}
+	if sf.SeedShares != 1000 {
+		t.Fatalf("seed_shares = %d, want 1000", sf.SeedShares)
+	}
 	pool, err := benchPool(ctx, sf.DatabaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -72,6 +75,16 @@ func TestSeedAndCleanupPG(t *testing.T) {
 	}
 	if aiCount != 2 || humanAccounts != 2 {
 		t.Fatalf("ai=%d humans=%d, want 2/2", aiCount, humanAccounts)
+	}
+	var seededShares int64
+	if err := pool.QueryRow(ctx, `
+		SELECT COALESCE(SUM(p.available_qty), 0)
+		FROM market.positions p JOIN market.accounts a ON a.id=p.account_id
+		WHERE a.owner_type='user' AND p.symbol='600001'`).Scan(&seededShares); err != nil {
+		t.Fatal(err)
+	}
+	if seededShares != 2000 {
+		t.Fatalf("seeded human shares = %d, want 2000", seededShares)
 	}
 	pool.Close()
 

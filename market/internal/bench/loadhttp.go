@@ -30,6 +30,7 @@ type loadHTTPOptions struct {
 	accounts     int
 	symbols      int
 	qty          int64
+	buyRatio     float64
 	cancelRatio  float64
 	marketRatio  float64
 	readRatio    float64
@@ -239,6 +240,7 @@ func parseLoadHTTPOptions(args []string, stderr io.Writer) (loadHTTPOptions, int
 	fs.IntVar(&opts.accounts, "accounts", 0, "number of seed human accounts to use (0 = all)")
 	fs.IntVar(&opts.symbols, "symbols", 0, "number of seed symbols to use (0 = all)")
 	fs.Int64Var(&opts.qty, "qty", 100, "order quantity in shares (multiple of 100)")
+	fs.Float64Var(&opts.buyRatio, "buy-ratio", 0.5, "probability that a submit is a buy (0..1; 1.0 = buy-only)")
 	fs.Float64Var(&opts.cancelRatio, "cancel-ratio", 0, "share of actions that cancel an open order (0..1)")
 	fs.Float64Var(&opts.marketRatio, "market-ratio", 0, "share of submits sent as market IOC (0..1)")
 	fs.Float64Var(&opts.readRatio, "read-ratio", 0, "share of actions that issue read requests (0..1)")
@@ -266,7 +268,7 @@ func parseLoadHTTPOptions(args []string, stderr io.Writer) (loadHTTPOptions, int
 		fmt.Fprintln(stderr, "--concurrency must be >= 1")
 		return opts, 2
 	}
-	if opts.rate < 0 || opts.cancelRatio < 0 || opts.cancelRatio > 1 || opts.marketRatio < 0 || opts.marketRatio > 1 ||
+	if opts.rate < 0 || opts.buyRatio < 0 || opts.buyRatio > 1 || opts.cancelRatio < 0 || opts.cancelRatio > 1 || opts.marketRatio < 0 || opts.marketRatio > 1 ||
 		opts.readRatio < 0 || opts.readRatio > 1 {
 		fmt.Fprintln(stderr, "--rate must be >= 0 and ratios within 0..1")
 		return opts, 2
@@ -377,7 +379,7 @@ func RunLoadHTTP(ctx context.Context, args []string, stdout, stderr io.Writer) i
 	meta.Config = map[string]any{
 		"concurrency": opts.concurrency, "rate": opts.rate, "duration_seconds": opts.duration.Seconds(),
 		"accounts": nAccounts, "symbols": nSymbols, "qty": opts.qty,
-		"cancel_ratio": opts.cancelRatio, "market_ratio": opts.marketRatio, "read_ratio": opts.readRatio,
+		"buy_ratio": opts.buyRatio, "cancel_ratio": opts.cancelRatio, "market_ratio": opts.marketRatio, "read_ratio": opts.readRatio,
 		"price_mode": opts.priceMode, "price_offset_bps": opts.offsetBps, "seed": opts.seed,
 		"think_ms": opts.thinkMS, "burst_multiplier": opts.burstMult, "burst_seconds": opts.burstSeconds,
 	}
@@ -615,7 +617,7 @@ func (r *loadHTTPRunner) doCancel(ctx context.Context, acct *benchAccount, order
 func (r *loadHTTPRunner) doSubmit(ctx context.Context, acct *benchAccount, sym SeedSymbol, rng *rand.Rand) {
 	seq := r.seq.Add(1)
 	side := "buy"
-	if rng.Intn(2) == 1 {
+	if rng.Float64() >= r.opts.buyRatio {
 		side = "sell"
 	}
 	orderType, tif := "limit", "day"

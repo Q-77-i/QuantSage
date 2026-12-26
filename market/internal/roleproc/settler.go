@@ -27,7 +27,21 @@ func runSettler(ctx context.Context, stdout, stderr io.Writer) int {
 		id = "settler-" + marketpg.NewUUID()
 	}
 	poll := envDurationMS("MARKET_SETTLER_POLL_MS", 100*time.Millisecond)
-	settler := marketpg.NewSettler(pool)
+	shardFilter, err := parseShardFilter(os.Getenv("MARKET_SETTLER_SHARDS"))
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 2
+	}
+	var settler *marketpg.Settler
+	if shardFilter == nil {
+		settler = marketpg.NewSettler(pool)
+	} else {
+		ids := make([]int, 0, len(shardFilter))
+		for id := range shardFilter {
+			ids = append(ids, id)
+		}
+		settler = marketpg.NewSettlerForShards(pool, ids)
+	}
 	fmt.Fprintf(stdout, "READY settler %s\n", id)
 	for {
 		n, err := settler.ProcessAll(ctx)

@@ -2,7 +2,7 @@
 
 > 文档链：规划底稿（`docs/private/Pn-n/P6-Sm/P6-Sm-共享市场规划.md`，私有）→ CLAUDE.md（定稿摘要）→ PRD（v0.34）→ 本文（技术规格）→ 代码
 >
-> 版本 **v5.12** ｜ 2026-12-26 ｜ 状态：**S0–S1 已完成**（S1a–S1e 全部完成）；**S2 已完成（S2a 多交易日推进 + 赛季闭环 + 绩效 + 多赛季隔离；S2b AI Runner + 动态人群配置；S2c Surveillance 扩展 + 准入前约束 + 暂停恢复；S2d 已回测日线策略 `pre_open` 决策运行器；S2e AI 校准 + 前端完善 + S2 验收）**；**S3 进行中：S3a 基准工具与测量契约已完成（工具链 + 本地冒烟，无容量读数）；S3b–S3d（云 8C16G 基准 / 容量定档）待启动**。
+> 版本 **v5.14** ｜ 2026-12-26 ｜ 状态：**S0–S1 已完成**（S1a–S1e 全部完成）；**S2 已完成（S2a 多交易日推进 + 赛季闭环 + 绩效 + 多赛季隔离；S2b AI Runner + 动态人群配置；S2c Surveillance 扩展 + 准入前约束 + 暂停恢复；S2d 已回测日线策略 `pre_open` 决策运行器；S2e AI 校准 + 前端完善 + S2 验收）**；**S3 进行中：S3a 基准工具与测量契约已完成；S3b 云 8C16G 单机场景 1 独立基准已完成（微基准 / 恢复 / 准入 / 清算 / E2E AI / 真人 / WS / 恢复 / 30 分钟长稳 + 调优控制档；对账 0 差异）；S3c 混合场景与 S3d 容量定档待启动**（尚无最终容量定档 / AI 默认数量）。
 >
 > 本文覆盖 PRD §2.5 的 P6-Sm S0–S5。**前置**：不要求 P5 全部完成，但 S0/S1 启动前须具备 P5 必要基础能力：Go 基础服务、鉴权（复用 `public.users` / JWT / 角色）、`market` schema 版本化迁移、基础可观测性（Prometheus 指标 / JSON 日志 / request_id / 健康检查）、可靠事件处理（outbox / 重试 / 幂等；NATS JetStream 可先单节点）。P6 不重复造两套网关 / 总线。
 >
@@ -929,6 +929,48 @@ N_ai_max = min(
 
 **脚本**：`market/scripts/bench/run_smoke.sh`（本地冒烟：建库种子（`symbols=3 humans=4 ai=11`）→ 编译 `market-core` / `market-bench` → 起 `api`（`MARKET_LOCAL_WORKER=0`）/ `engine` / `settler` / `ai` + `monitor` → `micro` / `replay`（memory + pg）→ `load ws` 与 `load http` 并行 → 停 AI 源并 `summarize --reconcile`（等管道排空）→ `cleanup`；结果写私有 `baseline/s3-smoke-<ts>/`，明确标注「local smoke / not capacity」）；`market/scripts/bench/README.md` 写清用法与限制；`market/scripts/README.md` 更新占位说明。
 
+### 7.6 S3b 单机 8C16G 基准执行与调优约定（v5.13）
+
+**工具增补（v5.13）**：
+
+- `seed --seed-shares N`（默认 0，非负且为 100 的倍数）：`JoinSeason` 后为每个模拟人类账户在每个标的上经 `IssueInitialShares` 发行 N 股（`buy_date = sellable_date = trade_date` 的可卖初始批次）；仅基准夹具，不是产品默认；`seed.json` 记录 `seed_shares`。
+- `load http --buy-ratio R`（0..1，默认 0.5）：提交动作中买单概率（1.0 = 纯买盘，0.0 = 纯卖盘）；与 `--cancel-ratio` / `--market-ratio` / `--price-mode` 兼容；结果 `config` 记录。
+- **engine 角色租约续期修复**：`roleproc.engine` 在批次循环 `drainPendingBatches` 中每次 `ProcessAll` 前 `RenewLease`（原实现只在每轮 poll tick 开头续租，持续积压 > lease TTL 时租约失效导致 fencing 重建，云上冒烟观察到每 ~10s 一次）；`ErrLeaseLost` 处理与默认 `MARKET_LEASE_TTL_MS` 不变；新增 `engine_loop_test.go` 回归覆盖续租调用次数与错误传播。
+- `MARKET_ENGINE_SHARDS`（可选，逗号分隔 shard id；未设 = 全部 shard，原行为不变）：engine 角色只处理指定 shard 的命令与租约；用于 S3b 调优的「多 engine 进程按 shard 分摊」（SPEC §7.4 扩容触发第一步：加 shard 并行度 / 拆进程）；非法值启动即失败退出。`MARKET_SETTLER_SHARDS`（可选，逗号分隔 shard id；未设 = 全部任务，原行为不变）：settler 只处理指定 shard 的任务；**每个 shard 仍由单进程按 `engine_seq` 有序处理**。S3b 实测修正：多 settler 全部处理所有 shard 会乱序（同一订单先释放预留后成交清算）触发 `trade reservations invalid/closed` 并卡住队列；按 shard 亲和每 shard 单进程即可并行分摊且保持顺序（正式矩阵 4 shard × 4 settler，对账 0 差异验证）。
+
+**正式矩阵环境（S3b 期间固定，不逐档变化）**：阿里云 cn-shanghai `ecs.c9i.2xlarge`（8 vCPU Intel Xeon 6982P-C / 16 GiB / 80 GiB ESSD / Ubuntu 24.04.5 / kernel 6.8.0-151）；Docker 29.1.3；PostgreSQL 18.6 容器（`shared_buffers=4GB`、`effective_cache_size=8GB`、`max_connections=300`、`work_mem=16MB`、`maintenance_work_mem=512MB`、`wal_buffers=64MB`、`max_wal_size=8GB`、`checkpoint_timeout=15min`、`wal_compression=on`、`synchronous_commit=on`、`shared_preload_libraries=pg_stat_statements`、`cpus=4.0`、`mem_limit=7g`、`shm_size=1gb`）；Redis 7 / NATS 2.11 单节点已部署但不参与市场热路径；镜像经 `docker.m.daocloud.io` 拉取（云机访问 Docker Hub 超时；PG 摘要与 §7.5 相同）；负载生成器 / monitor / 角色 / PG 同机；完整环境元数据与 commit 写入私有基线目录，报告复述（不写公网 IP）。
+
+**S3b 采样矩阵（一维主阶梯 + 关键交叉；不做 5×4×3×3=180 全笛卡尔；报告如实列已测 / 未测组合）**：
+
+- 微基准：`continuous` / `snapshot` × {100k, 1M} × 深度 {5,20,50}；`rest` × {100k,1M} × 深度 5；`auction` 100k（1M 不跑：见下）。
+- 准入 / 冻结：并发 {16,64,256} × {同账户(1), 分散(256)}；`--buy-ratio 1`（无持仓卖单不混入）+ `--cancel-ratio 0.5` 保持现金 / 预留在途稳定；被动限价、无成交；记录业务拒绝。
+- 清算：{热点(2 账户), 均匀(64 账户)} × {1 手(100 股), 扫多档(5000 股)}；`--seed-shares` 提供卖盘库存、激进双边成交；记录 `C_settle`、清算 lag、DB CPU。
+- 真人闭环：并发 {10,25,50} 连续负载（含读请求；`--seed-shares` 买卖合法）+ 开放环开盘 10× 突发（`--rate` + `--burst-multiplier 10`）。
+- WS 扇出：连接 {100,500,1000} × 频道 {1,5,10}（同连接多频道 ≤32），背景持续订单 / 成交事件。
+- 端到端 AI：真实 `market-core ai` 为主轴——AI 数 {50,100,200,400,800}（固定 tick 1Hz、标的 10、`ai_constraints_v1` 冻结参数、按 11 组比例分配）；tick {0.5,1,2,5} Hz（`MARKET_AI_POLL_MS` 2000/1000/500/200）；标的 {10,30,100}；撤单率 {0,30%,70%} 用合成 `load http --cancel-ratio` 与真实 AI 分表；记录实测 AI 决策频率 / 撤单率 / 业务拒绝。
+- 恢复 / RTO：`replay` 10k / 100k / 1M（memory + pg）；engine 角色 kill -9 → lease 过期 → 重启 → 重放 → 首个后续命令 / 成交时间（RTO）。
+- 长稳 / 过载：30–60 分钟独立长稳（安全档位）+ 过载后全量对账 0 差异。
+
+**调优边界（D5）**：先测基线；按证据调 `MARKET_SNAPSHOT_EVERY`、`MARKET_DB_MAX_CONNS` / `MIN_CONNS`、`MARKET_ENGINE_BATCH`、`MARKET_ENGINE_SHARDS`、`MARKET_SETTLER_SHARDS`（按 shard 亲和分摊）、`MARKET_WS_POLL_INTERVAL_MS`、`MARKET_SETTLER_POLL_MS` 或批处理；每项 before/after + 回归；产品缺省值变更须写入 SPEC 并另获确认；不引入架构级改动（NATS 扇出 / outbox / 新存储等）。
+
+**已知发现（暂不修，报告如实记录）**：`engine.crossingSameAccountOrders` 每次提交扫描对手盘至新单价格的全部挂单（O(N)），`micro --mode auction` 10 万单仅 1,882 orders/s（531µs/order）；100 万 auction 未取得读数（已中止）。仅影响集合竞价大量挂单，不阻塞连续交易 S3b；候选后续优化（S5 / 另议）。
+
+
+**S3b 场景 1 执行结果（v5.14；完整报告私有 `docs/private/Pn-n/P6-Sm/P6-S3b-场景1.md`）**：
+
+- **脚本入库**：`market/scripts/bench/cloud/`（`docker-compose.bench.yml` / `run_matrix.py` / `README.md`）；S3b 私有基线 `docs/private/Pn-n/P6-Sm/baseline/s3b-env-20261226-080346/`（环境元数据、二进制 sha256、全部档位原始结果、30 分钟长稳、调优控制档；不入库）。
+- **最终环境**：同 §7.6 固定口径（PG 容器 `cpus=4.0` 桥接 5543；4 shard × 4 engine + 4 shard 亲和 settler；`MARKET_SNAPSHOT_EVERY=5000`；Redis/NATS 不参与热路径）；调优实测：PG cpus 4→6 无实质收益（engine p99 5,484→5,446ms）、host 网络更差（16,877ms、host CPU 97%）已回退；4 shard 并行把开放环 SLO 饱和区从 (400,600) 推到 (600,800]（r600 1 shard engine p99 3,249.5ms fail vs 4 shard 243.2ms pass）；4 shard 亲和 settler 把 hot-1lot / uniform-1lot settle p95 从 14,983 / 18,683ms 降到 5,454 / 5,469ms（2.7–3.4×）；多 settler 全量并行乱序问题记录为已知限制。
+- **微基准 / 恢复**：单核 continuous 100k/1M × depth 5/20/50 = 308k–343k orders/s（p50 ≈1.1–1.3µs、p99 ≈10–12µs）；rest 513k–558k orders/s；snapshot 模式 362k–510k；auction 100k 仅 1,882 orders/s（`crossingSameAccountOrders` O(N)；1M 中止，未取得读数）；replay memory restore 10k/100k/1M = 19.1/225.1/3,027.3ms、PG `LoadEngine` 39.4/300.9/3,606.0ms（state hash 全一致）。
+- **准入 / 冻结**：分散 intake p99 通过 ~1,210 req/s（c64-disperse 169.5ms；c256 629.6ms 失败）；同账户通过上限 845–1,158 req/s（c16-same 66.7ms / c64-same 385.0ms 失败）；engine p99 在 c16 因 offered 845–1,281 actions/s 即超 4.4–5.1s fail。
+- **速率阶梯**：r50–r600 全 pass，r800 首个违反（engine p99 581.5ms、cancel 566.7ms）；**`C_order = 600` 命令/s（保守最大通过档，安全 60% ≈360 命令/s）**，饱和区 (600,800]。
+- **清算**：4 shard 亲和 settler 下 cancel30（151.8 trades/s）settle p95 161ms / p99 242ms 全 pass；cancel0（184.2 trades/s）p95 2,427ms fail；**`C_settle ≈ 152` trades/s（保守最大通过档，安全 60% ≈91 trades/s）**；settlement 矩阵 hot-sweep 90.2 trades/s pass、hot-1lot/uniform 1 手在 150–202 trades/s 因 engine 排队与 settle p95 ~5.5s 失败；全档 `unsettled=0`。
+- **真人闭环**：c10/c25 全 pass（c25 intake p99 85.3ms、engine 373.8ms、settle p99 170.9ms）；c50 intake p99 219.2ms 首个失败；burst-10x 全 pass（18.2ms）。饱和点 c50，安全档 c25。
+- **WS 扇出**：所有连接成功、0 resync / 0 error；fanout p99 ≤500ms 通过：100×1/5/10 = 140/187/442ms、500×1/5 = 173/189ms、1000×1/5 = 201/227ms；500×10 = 1,443ms、1000×10 = 1,692ms 失败；500/1000 连接下背景 intake p99 多在 225–318ms 失败（c1000-ch5 152ms 除外）。根因：Hub 进程内 200ms 轮询 PG + 公共频道按 (market,account,channel) 复制状态；架构改造（NATS 扇出 / 公共频道去重）留 S4/S5。
+- **E2E AI（真实 `market-core ai` + 4 并发参考人类流）**：50–800 AI × tick 0.5/1/2/5Hz × 标的 10/30/100 全部 SLO pass；AI 拒绝均为 `REJECT_RISK_LIMIT`；Runner 单进程有效周期受限（100 AI ≈0.45–0.85 周期/s，2Hz/5Hz 配置仅 ~1.2/2.15 周期/s；800 AI 首周期 ~12s、~0.15 周期/s、首轮 2,889 单；100 AI ×100 标的 3,601 单、~0.15 周期/s）；单日无历史日线 → 方向型风格无信号（夹具局限，不声称全风格交易）。合成撤单率（分表）：cancel0/30/70 trades/s 184.2/151.8/95.9；cancel0 settle p95 2,427ms fail、cancel30/70 pass。
+- **恢复**：同 leader ID 进程重启 kill→首个 done ≈229ms（同 ID 立即重取 lease，epoch+1，对账 0 差异）；新 leader ID 接管（`cloud-engine-rto`）等待旧 lease TTL：kill `10:06:20.169Z` → lease acquired `10:06:30.1819Z` → 首个 done/first trade `10:06:30.1946Z`（**≈10.03s**，pending 669；2,293 submit / 1,102 trades；对账 0 差异）；跨节点 / DB 故障 RTO 留 S4。
+- **30 分钟长稳（human c25，1800s）**：89,741 请求（submit 64,582 / cancel 7,242 / read 17,917）、errors 0、业务拒绝 6,937（主为 409 撤单竞态）、submit p99 8.51ms、engine p99 102.66ms、cancel p99 96.31ms、settle p95 100.38ms / p99 105.95ms、31,445 trades 全部 settled；对账 0 差异；逐分钟请求平稳；host CPU max 43%、PG 容器 CPU avg 26.1% / max 197.4%、可用内存 ≥13.16GB、DB 12→477.4MB、WAL 469.8→1,090.5MB、deadlocks 0。
+- **口径**：本结果仅单机 8C16G 独立运行场景 1；S3c 混合负载（现有 RAG / 回测 / API）与 S3d 容量定档、SLO 修订、`ai_population_config` 推荐版本未完成；不写入最终 AI 默认数量，不将单机 / 本地结果写成多机 HA。
+
 ---
 
 ## 8. 技术选型与迁移
@@ -963,7 +1005,7 @@ N_ai_max = min(
 | **S0 契约与金向量（已完成，2026-12-24）** | 本 SPEC v5.1；金向量 73 条；测试 seam / I1–I14 映射；`market/` Go / 迁移 / compose / CI / 报告模板骨架；S0 冻结项确认 | SPEC 用户确认；金向量 Python 参考断言 + Go 读取测试通过并 schema 冻结；I1–I14 均有测试映射；S0 冻结项写入 SPEC / `frozen_rules`；无现有业务行为变更 |
 | **S1 单市场正确性闭环（已完成，2026-12-24）** | Go market-core（账户 / 账本 / 预留 / 订单 / 订单簿 / 集合竞价 / 连续撮合 / 清算 / Controller / 基础 Reconciler / Surveillance）；`market` schema 与迁移；REST + WS 基础（全部登录）；赛季骨架；调整请求 + 投影重建 + 审计；最小前端交易终端；**本地单机故障恢复 + 多进程测试** | F1 骨架 / F2–F8 / F12 基础 / F15 最小可用；随机并发 + 1 万+ 订单 / 撤单后对账 0 差异；幂等 / 竞态 / 调整 / 投影重建 / 引擎恢复测试通过；本地进程级故障恢复与多进程记录齐全；无 LLM；lint / 单测 / 集成绿；输出 S1 验收记录 |
 | **S2 AI + 策略 + 赛季结算 + 监控（10–14 天；已完成：S2a / S2b / S2c / S2d / S2e）** | Go AI Runner（六风格 × 五身份、做市、标签、动态配置、资金 / 参与率校准 S2）；Surveillance 超限告警 / 暂停；已回测日线策略绑定 + 交易日历决策；日权益 / 绝对与归一化收益 / 榜单 / 赛季冻结 / 报告 / 排行榜 / 归档 / 新赛季 / 跨赛季分析；前端完善 | 小规模可调 AI 下多个模拟交易日 + 完整赛季快进；真人 + 策略 + AI 同场；AI 信息隔离 / 同路径风控 / 自成交 / 参与率 / 持仓 / 撤单监控测试通过；策略绑定回测校验 / 版本隔离；赛季归档 / 新赛季隔离 / 收益公式 / 样本不足标记；对账 0 差异；AI 成本 0；输出 S2 验收记录（不声称容量定档） |
-| **S3 单机 8C16G 基准与容量定档（5–8 天；进行中：S3a 已完成，S3b–S3d 待启动）** | 一台 8C16G Linux 云主机：微基准 / 准入 / 清算 / 端到端 / WS / 恢复；**独立运行 + 与现有 QuantSage 混合负载**两组；条件允许服务拆分；容量报告；AI 默认数量 / 参与人数推荐；按实测调优 | 一键脚本 + 原始结果 + 报告（环境口径、饱和点、首个违反 SLO 档位、两组对照、资源曲线、WAL / 恢复、`C_*` / `p_*`）；满负载 / 过载后对账 0 差异；用户确认容量配置与 `ai_population_config` 推荐版本 |
+| **S3 单机 8C16G 基准与容量定档（5–8 天；进行中：S3a、S3b 场景 1 已完成，S3c–S3d 待启动）** | 一台 8C16G Linux 云主机：微基准 / 准入 / 清算 / 端到端 / WS / 恢复；**独立运行 + 与现有 QuantSage 混合负载**两组；条件允许服务拆分；容量报告；AI 默认数量 / 参与人数推荐；按实测调优 | 一键脚本 + 原始结果 + 报告（环境口径、饱和点、首个违反 SLO 档位、两组对照、资源曲线、WAL / 恢复、`C_*` / `p_*`）；满负载 / 过载后对账 0 差异；用户确认容量配置与 `ai_population_config` 推荐版本 |
 | **S4 双机部署与故障演练（12–18 天）** | 两台 8C16G 云服务器：LB / VIP、API / WS 双实例、Engine leader / standby + lease / epoch、Controller 选主、PG 连接重试、outbox / 清算多实例租约、客户端重连；可选级别 C（第三节点 / 托管 PG HA、NATS 3 节点）；演练附录 B；runbook | 级别 B 矩阵通过（应用层已确认写入在 PG 正常提交下不丢不重；leader 切换 RTO 实测；对账 0 差异）；报告逐项记录机器数量 / 角色 / 网络 / DB 部署 / 故障场景 / RPO / RTO / 降级容量；级别 C 单列；**不将双机应用部署写成完整 HA** |
 | **S5 压力长稳、可观测与收口（7–10 天）** | 1h soak；8 周赛季快进；过载 / 降级 / 恢复演练（备份恢复 + 日志重建 + 投影重建）；混合负载复验；Grafana / 告警 / SLO 看板；安全 / 鉴权 / 调整审计测试；依赖扫描；文档 / 演示 / 面试材料 | NFR 指标有证据；全赛季 / 跨赛季对账 0 差异；安全测试通过；S0–S5 产物归档；用户验收并决定 tag / release |
 
@@ -994,7 +1036,8 @@ N_ai_max = min(
 | 切片 | 内容 | 状态 | 证据 |
 |---|---|---|---|
 | S3a | 基准工具与测量契约：`market/cmd/market-bench`（`seed` / `load http` / `load ws` / `micro` / `replay` / `monitor` / `summarize` / `cleanup`）、`market/internal/bench` 单元 + 真 PG 测试、`MARKET_DB_MAX_CONNS` / `MARKET_DB_MIN_CONNS`、`market/scripts/bench/run_smoke.sh` + README | ✅ 完成 | 本地冒烟 `docs/private/Pn-n/P6-Sm/baseline/s3-smoke-20261226-072442/summary.md`（标注 local smoke / not capacity；对账 passed / 0 breaks）；`gofmt` / `vet` / `build`（含 `GOOS=linux GOARCH=amd64` 交叉编译）/ 真 PG `go test ./...` / `-race ./internal/bench ./internal/roleproc` 通过；详见私有 `P6-S3.md` |
-| S3b–S3d | 云 8C16G 场景 1 / 混合场景 2 / 容量报告与定档 | 待启动 | — |
+| S3b | 单机 8C16G 场景 1 独立基准：云环境 + 微基准 / 恢复矩阵 / 准入 / 清算 / E2E AI / 真人闭环 / WS / kill-leader（同 leader 重启 + 新 leader 接管）/ 30 分钟长稳 / 过载对账；v5.13 工具增补（`engine` 续租修复、`seed --seed-shares`、`load http --buy-ratio`、`MARKET_ENGINE_SHARDS` / `MARKET_SETTLER_SHARDS`） | ✅ 完成 | 私有 `P6-S3b-场景1.md`；原始结果 `baseline/s3b-formal-20261226-084300/`（全部档位对账 passed / 0 breaks；30 分钟长稳 errors 0）；`market/scripts/bench/cloud/`；`gofmt` / `vet` / `build`（含 linux amd64）/ 真 PG `go test ./...` / `-race ./internal/bench ./internal/roleproc` 通过；本地 smoke 复跑通过；见私有 `P6-S3.md` |
+| S3c–S3d | 混合场景 2 / 容量报告与定档 | 待启动 | — |
 
 ### 9.2 S0 执行清单（已完成）
 
@@ -1087,6 +1130,8 @@ N_ai_max = min(
 
 | 日期 | 版本 | 变更 |
 |---|---|---|
+| 2026-12-26 | v5.14 | **S3b 场景 1 完成（S3 进行中；S3c–S3d 待启动）**：cloud 编排脚本入库 `market/scripts/bench/cloud/`；最终环境（PG 18.6 容器 `cpus=4.0` 桥接 5543、4 shard × 4 engine + 4 shard 亲和 settler、`MARKET_SNAPSHOT_EVERY=5000`、Redis/NATS 不参与热路径）；微基准 308k–343k orders/s（continuous）、replay 1M PG LoadEngine 3.6s；场景 1：`C_order≈600` 命令/s（r800 首个违反）、`C_intake≈1,210` req/s（分散）/845 req/s（同账户）、`C_settle≈152` trades/s（保守安全档 60%）；真人闭环饱和 c50（安全 c25）；30 分钟长稳全 SLO pass / 对账 0 差异；同 leader 重启 ≈229ms、新 leader 接管 ≈10.03s（lease TTL 10s）；WS 500/1000×10 频道 fanout 失败（1.44/1.69s）与 AI Runner 单进程有效周期（100 AI 0.45–0.85 周期/s、800 AI 0.15 周期/s）为已知限制、归档后续；调优保留 engine 续租修复 / 4 shard 并行 / settler shard 亲和 / snapshot 5000，回退 PG cpus6 与 host 网络；未修 auction O(N) 扫描（100k 1,882 orders/s；1M 未取得读数）；不写最终容量定档 / AI 默认数量（S3d）。 |
+| 2026-12-26 | v5.13 | **S3b 进行中（云 8C16G 场景 1）**：新增 §7.6 S3b 执行与调优约定——`seed --seed-shares`（默认 0，benchmark 可卖初始库存）、`load http --buy-ratio`（默认 0.5）、`roleproc.engine` 批次循环内续租修复（原每 tick 续租在持续积压 >10s 时 fencing 重建，云上冒烟复现）+ `engine_loop_test.go`；可选 `MARKET_ENGINE_SHARDS` / `MARKET_SETTLER_SHARDS` 分片亲和（未设 = 原行为；正式矩阵每 shard 单 engine + 单 settler，4 shard 并行）；固定 S3b 云环境（阿里云 ecs.c9i.2xlarge 8C16G / Ubuntu 24.04.5 / PG 18.6 4GB shared_buffers 等）；S3b 采样矩阵口径（一维主阶梯 + 关键交叉，不做 180 组全笛卡尔）；已知 `auction` O(N) 扫描发现（100k 1,882 orders/s；1M 未取得读数）暂不修、报告记录；不改变产品默认 / 不声称容量定档（S3d）。 |
 | 2026-12-26 | v5.12 | **S3a 完成（S3 进行中，S3b–S3d 待启动）**：新增 §7.5 基准工具与测量契约——`market/cmd/market-bench`（`seed` / `load http` / `load ws` / `micro` / `replay` / `monitor` / `summarize` / `cleanup`）、`market/internal/bench` 单元 + 真 PG 测试、`market/scripts/bench/run_smoke.sh` + README；SLO 默认阈值取 §7.3 初值（S3 实测后修订）；测量口径（客户端分位 + `engine_commands` / `trades` 时间戳 + WS 事件时间差 + `summarize` 等管道排空后对账）；`summarize` 饱和 / 安全档位与 `N_ai_max` 公式（订单 / 成交约束，`--capacity-inputs`）；`MARKET_DB_MAX_CONNS` / `MARKET_DB_MIN_CONNS`（缺省行为不变）；本地冒烟（11 AI 夹具，非默认；对账 0 差异；不声称容量）；无迁移 / 无 API 变更 / 无现有默认行为变更；不写容量结论与 AI 默认数量（S3b–S3d）。 |
 | 2026-12-24 | v5.11 | **S2e 完成，S2 全部完成（S3 待启动）**：§5.12 实现约定——`ai_constraints_v1` 冻结（`market/scripts/calibrate_ai.sh` 4 场景矩阵 + `testdata/ai_constraints_v1.json` + 校准报告；不设默认 AI 数量 / 不声称容量定档）；`GET /api/v1/market/{id}/me/strategy-bindings`；排行榜 `owner_type=human\|ai` 过滤；`archived` 市场结算报告可读（修复）；回测 API 补 `strategy_id` / `strategy_version`；前端 `/market` 工作台（交易终端 + 日 K 线 / 净值曲线图表与表格孪生、排行榜、赛季报告、历史赛季、策略绑定 + 回测并排对比、参与者）；Playwright 生产构建 25/25 通过、console/page error 0；Go 全量 / Python 目标测试 / 前端 vitest 540 通过 / lint / typecheck / build 通过。 |
 | 2026-12-24 | v5.10 | **S2d 完成（S2 进行中，S2e 待启动）**：§5.11 实现约定——迁移 `00006_market_s2d.sql`（`strategy_runs` 按绑定 / 交易日唯一、running/done/failed、signals / order_ids / error）；Python 内部端点 `POST /internal/market/strategy-decision`（`MARKET_INTERNAL_TOKEN` / 回环限制；`market_signals` PIT 历史 `< anchor_date` qfq 前收缩放 + 市场模拟日线 `< decision_date` 合并 / lookback；沙箱 `kind="signals"` 状态化回放仅回最后一根信号；静态检查 / 参数归一 / 沙箱错误信封）；Go `StrategyRunner` + `market-core strategy` 角色（`opening_auction` / `continuous` 首个可交易阶段每日每绑定一次、`strategy_runs` claim / 陈旧重claim；`version.params` 叠加 `binding.params`；标的来自回测 `request.symbol`；BUY 按 `min(可用现金, 权益/N)` 整手与 `BuyReserveCents` 约束、限价 IOC 涨停价；SELL 只卖可卖批次、限价 IOC 跌停价；订单落 `strategy_id / strategy_version / backtest_run_id`；业务拒绝记 `rejected_count`；失败隔离；版本撤销不再触发）；测试覆盖 Python 端点（PIT 截止 / 缩放 / 状态化 / 错误 / 鉴权 / 沙箱）与 Go 运行器（映射 / 幂等 / 次日 / 只卖可卖 / 失败隔离 / 业务拒绝 / 陈旧 claim / 角色子进程）/ 真 PG / `-race`。 |

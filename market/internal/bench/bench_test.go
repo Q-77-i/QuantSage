@@ -116,6 +116,27 @@ func TestSeedAITargetsDistribution(t *testing.T) {
 	}
 }
 
+func TestSeedOptionsValidation(t *testing.T) {
+	base := func() *seedOptions {
+		return &seedOptions{adminDSN: "postgres://x", outDir: "/tmp/x", symbols: 1, humans: 1, shards: 1, jwtSecret: "0123456789abcdef0123456789abcdef"}
+	}
+	if err := validateSeedOptions(base()); err != nil {
+		t.Fatalf("valid options: %v", err)
+	}
+	ok := base()
+	ok.seedShares = 100
+	if err := validateSeedOptions(ok); err != nil {
+		t.Fatalf("valid seed-shares: %v", err)
+	}
+	for _, bad := range []int64{-100, 150} {
+		o := base()
+		o.seedShares = bad
+		if err := validateSeedOptions(o); err == nil {
+			t.Fatalf("seed-shares %d should be rejected", bad)
+		}
+	}
+}
+
 func TestLimitBenchPrice(t *testing.T) {
 	sym := SeedSymbol{PrevClose: 1000, LimitUp: 1100, LimitDown: 900}
 	rng := rand.New(rand.NewSource(1))
@@ -235,10 +256,18 @@ func TestReplayMemoryMode(t *testing.T) {
 
 func TestLoadHTTPAgainstMockServer(t *testing.T) {
 	var orderSeq atomic.Int64
+	var nonBuy atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
 		case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/api/v1/market/") && strings.HasSuffix(r.URL.Path, "/orders"):
+			var body struct {
+				Side string `json:"side"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Side != "buy" {
+				nonBuy.Add(1)
+			}
 			n := orderSeq.Add(1)
 			w.WriteHeader(http.StatusCreated)
 			_ = json.NewEncoder(w).Encode(map[string]any{"order_id": "ord-" + time.Now().Format("150405") + "-" + strconv.FormatInt(n, 10), "status": "QUEUED"})
@@ -271,7 +300,7 @@ func TestLoadHTTPAgainstMockServer(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := RunLoadHTTP(context.Background(), []string{
 		"--seed-file", seedPath, "--base-url", srv.URL, "--concurrency", "2", "--duration", "250ms",
-		"--cancel-ratio", "0.3", "--read-ratio", "0.2", "--price-mode", "mixed",
+		"--cancel-ratio", "0.3", "--read-ratio", "0.2", "--price-mode", "mixed", "--buy-ratio", "1",
 		"--scenario", "smoke", "--tier", "t1", "--tier-index", "1", "--out", out,
 	}, &stdout, &stderr)
 	if code != 0 {
@@ -302,6 +331,9 @@ func TestLoadHTTPAgainstMockServer(t *testing.T) {
 	}
 	if len(res.PerSecond) == 0 {
 		t.Fatalf("missing per_second timeline")
+	}
+	if nonBuy.Load() != 0 {
+		t.Fatalf("--buy-ratio 1 produced %d sell submits", nonBuy.Load())
 	}
 }
 

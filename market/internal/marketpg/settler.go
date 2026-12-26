@@ -13,11 +13,26 @@ import (
 
 // Settler applies engine settlement_tasks to the ledger in ordered,
 // idempotent single transactions guarded by settled_events(event_id).
+// Shards, when non-empty, restricts this worker to the listed shards. Tasks
+// for one shard must be processed in engine_seq order (e.g. trade settlement
+// before reservation release); running several workers over the same shard
+// breaks that order, while one worker per shard keeps per-shard order and
+// parallelises across shards.
 type Settler struct {
-	Pool *pgxpool.Pool
+	Pool   *pgxpool.Pool
+	Shards []int32
 }
 
 func NewSettler(pool *pgxpool.Pool) *Settler { return &Settler{Pool: pool} }
+
+// NewSettlerForShards creates a settler restricted to the given shard ids.
+func NewSettlerForShards(pool *pgxpool.Pool, shards []int) *Settler {
+	ids := make([]int32, 0, len(shards))
+	for _, id := range shards {
+		ids = append(ids, int32(id))
+	}
+	return &Settler{Pool: pool, Shards: ids}
+}
 
 type settlementTask struct {
 	ID            int64
@@ -48,14 +63,27 @@ func (s *Settler) ProcessNext(ctx context.Context) error {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	var task settlementTask
-	err = tx.QueryRow(ctx, `
+	query := `
 		SELECT id, market_id::text, shard_id, engine_seq, event_id::text, engine_event_id,
 		       task_type, COALESCE(trade_id::text, ''), COALESCE(order_id::text, '')
 		FROM market.settlement_tasks
 		WHERE status='pending'
 		ORDER BY shard_id, engine_seq, id
 		LIMIT 1
-		FOR UPDATE SKIP LOCKED`).Scan(
+		FOR UPDATE SKIP LOCKED`
+	var args []any
+	if len(s.Shards) > 0 {
+		query = `
+		SELECT id, market_id::text, shard_id, engine_seq, event_id::text, engine_event_id,
+		       task_type, COALESCE(trade_id::text, ''), COALESCE(order_id::text, '')
+		FROM market.settlement_tasks
+		WHERE status='pending' AND shard_id = ANY($1)
+		ORDER BY engine_seq, id
+		LIMIT 1
+		FOR UPDATE SKIP LOCKED`
+		args = append(args, s.Shards)
+	}
+	err = tx.QueryRow(ctx, query, args...).Scan(
 		&task.ID, &task.MarketID, &task.ShardID, &task.EngineSeq, &task.EventID,
 		&task.EngineEventID, &task.TaskType, &task.TradeID, &task.OrderID)
 	if err != nil {
