@@ -1,6 +1,6 @@
 # market/scripts/bench — P6-Sm S3a 基准工具
 
-S3a 只验证**工具链**：本地可一键跑通 seed → 角色 → 负载 → 对账 → summarize。**本地冒烟不是容量结论**；正式 8C16G 独立 / 混合矩阵与容量定档在 S3b–S3d 执行。契约见 [SPEC §7.5](../../../docs/specs/P6-Sm.md)。
+S3a 只验证**工具链**：本地可一键跑通 seed → 角色 → 负载 → 对账 → summarize。**本地冒烟不是容量结论**；正式 8C16G 独立 / 混合矩阵与容量定档已在 S3b–S3d 完成（SPEC v5.17 §7.3 / §7.4）。契约见 [SPEC §7.5](../../../docs/specs/P6-Sm.md)。
 
 ## 一键本地冒烟
 
@@ -32,13 +32,13 @@ MARKET_BENCH_ADMIN_DSN="postgres://quantsage:local-dev-only@127.0.0.1:5543/quant
 
 ## 云上 S3b 场景 1 / S3c 混合场景
 
-`cloud/` 提供单台 8C16G Linux 云主机的基准编排脚本（`docker-compose.bench.yml` + `run_matrix.py` + `background_load.py` + `mixed_monitor.py` + 说明）：S3b 场景 1 覆盖 intake / settlement / human / ws / recovery / recovery-newid / ai-synthetic / e2e-ai / rate-ladder / tune-shards / tune-settler / soak；S3c 场景 2 在同机现有 QuantSage CPU-only RAG / 回测 / API 固定背景负载下复测 rate-r360 / mixed-rate / mixed-human / mixed-settlement / mixed-ai / mixed-soak / background-only。说明见 [cloud/README.md](cloud/README.md)；最终容量定档在 S3d。
+`cloud/` 提供单台 8C16G Linux 云主机的基准编排脚本（`docker-compose.bench.yml` + `run_matrix.py` + `background_load.py` + `mixed_monitor.py` + 说明）：S3b 场景 1 覆盖 intake / settlement / human / ws / recovery / recovery-newid / ai-synthetic / e2e-ai / rate-ladder / tune-shards / tune-settler / soak；S3c 场景 2 在同机现有 QuantSage CPU-only RAG / 回测 / API 固定背景负载下复测 rate-r360 / mixed-rate / mixed-human / mixed-settlement / mixed-ai / mixed-soak / background-only。S3d 补充诊断档（`mixed-rate-lower` / `mixed-settlement-ladder` / `mixed-human c10`）已在 `run_matrix.py` 提供；说明见 [cloud/README.md](cloud/README.md)；最终容量定档见 SPEC v5.17 §7.3 / §7.4。
 
 ## 口径要点
 
 - SLO 默认阈值取 SPEC §7.3 初值（`intake 200ms`、`engine 500ms`（目标带 300–500，判定取上界）、`ws fanout 500ms`、`cancel 500ms`、`settle lag p95 2s / p99 5s`、`error rate 0.1%`）；`--slo-file` 可覆盖。S3 实测后再修订。
 - 业务拒绝（2xx 且 `status=REJECTED`；撤单 `ORDER_NOT_CANCELABLE` / `ORDER_NOT_FOUND`）计入延迟与负载量、**不计入**错误率；4xx / 5xx / 传输错误计错误率。
 - DB 时间戳：引擎处理 `engine_commands.created_at → done_at`；撤单 `CANCEL_ORDER` 同法；清算 lag `trades.created_at → settled_at`；`now()` 是 PG 事务开始时间，报告注明为近似。负载生成器与 DB / API 须同机或时钟同步。
-- `summarize` 的 `capacity` 只算 §7.1 的订单 / 成交两项约束，输入由 `--capacity-inputs` JSON 显式给出（`alpha` 默认 0.6）；WS / 内存 / WAL / 恢复约束由 S3d 报告补充。缺输入写 `null` + 原因，不伪造。
+- `summarize` 的 `capacity` 只算 §7.1 的订单 / 成交两项约束，输入由 `--capacity-inputs` JSON 显式给出（`alpha` 默认 0.6）；WS / 内存 / WAL / 恢复约束由 S3 容量报告 / SPEC §7.4 补充。缺输入写 `null` + 原因，不伪造。
 - 环境变量：`MARKET_DB_MAX_CONNS` / `MARKET_DB_MIN_CONNS`（`market-core` 各角色与 `market-bench` 共用；缺省保持 pgx 默认）；`MARKET_BENCH_GIT_COMMIT` 由脚本注入结果元数据。
 - 原始结果与 `seed.json`（含 token / 密码 / DSN）只写私有基线目录，权限 0600，不入库、不回显。

@@ -1,6 +1,6 @@
 # P6-Sm S3b/S3c 云 8C16G 单机基准（场景 1 独立运行 + 场景 2 混合负载）
 
-本目录是 S3b 场景 1（独立运行）与 S3c 场景 2（同机现有 QuantSage CPU-only 背景负载）的可复现脚本；最终容量定档在 S3d（不含）。原始结果只写私有 `docs/private/Pn-n/P6-Sm/baseline/`，不入库。口径见主 SPEC §7.5 / §7.6 / §7.7。
+本目录是 S3b 场景 1（独立运行）与 S3c 场景 2（同机现有 QuantSage CPU-only 背景负载）的可复现脚本，并含 S3d 补充诊断档（`mixed-rate-lower` / `mixed-settlement-ladder` / `mixed-human c10`）；S3d 容量定档与 SLO 修订见 SPEC v5.17 §7.3 / §7.4。原始结果只写私有 `docs/private/Pn-n/P6-Sm/baseline/`，不入库。口径见主 SPEC §7.5 / §7.6 / §7.7。
 
 ## 文件
 
@@ -74,6 +74,11 @@ python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3c-<ts> mix
 python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3c-<ts> mixed-settlement
 python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3c-<ts> mixed-ai
 python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3c-<ts> mixed-soak
+
+# S3d 补充诊断（容量边界；v5.15 约定矩阵之外，结果同样私有）
+python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3d-<ts> mixed-human c10
+python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3d-<ts> mixed-rate-lower
+python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3d-<ts> mixed-settlement-ladder
 ```
 
 - 混合档结果额外含 `background.json`（背景请求 p50/p95/p99 / 成功率 / 夹具元数据）、`mixed-monitor.csv`（1s 宿主 / API / RAG），`meta.json` 记录 `background_exists` / `background_stop_rc`；背景在 summarize 排空对账后由编排器 SIGTERM 停掉（`background_load.py` 优雅落盘）。
@@ -87,7 +92,7 @@ python3 /opt/quantsage/scripts/run_matrix.py /opt/quantsage/results/s3c-<ts> mix
 
 ## 口径与边界
 
-- 本目录覆盖**场景 1 独立运行**与**场景 2 混合负载**；最终容量定档、SLO 修订、`ai_population_config` 推荐版本在 S3d（用户确认）。**不能把这里的数字当作最终容量或 HA 结论**。
+- 本目录覆盖**场景 1 独立运行**与**场景 2 混合负载**；最终容量定档、SLO 修订与 `ai_population_config` 推荐版本见 SPEC v5.17 §7.3 / §7.4 与私有 `P6-S3-容量报告.md`（用户 2026-12-26 确认）。**不能把这里的数字当作多机 HA 结论**。
 - S3c 背景是固定轻背景（非全量 RAG 重负载）；不启动前端；服务拆分场景 3 未开展；同 PG 实例分库，不写同库共享 `public.users` 鉴权。
 - 单机 / 单 PG / 无复制，**不是多机 HA、不是完整 DB HA**；同 leader ID 重启与跨节点 failover RTO 分开记录（S4 实测跨节点）。
 - E2E AI 夹具：单日模拟市场无历史日线，方向型风格不产生信号；真实 AI 以做市报价 + 决策循环 + 风险拒绝为主，`load http` 参考人类流消耗报价；报告如实写采样矩阵与未测组合。

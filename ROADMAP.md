@@ -1,6 +1,6 @@
 # QuantSage Roadmap
 
-> **当前状态（截至 2026-12-26）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 已完成（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置、S2c Surveillance 扩展 + 准入前约束 + 暂停恢复、S2d 已回测日线策略 `pre_open` 决策运行器、S2e AI 校准 `ai_constraints_v1` + 前端工作台 + S2 验收），S3 进行中：S3a 基准工具与测量契约、S3b 云 8C16G 单机场景 1 独立基准、S3c 同机现有 QuantSage CPU-only 栈混合负载场景 2 已完成（背景基线 + 快速矩阵 + 30 分钟混合长稳；全档对账 0 差异；混合下 CPU-only RAG 打满 8 核，C_order <360 命令/s、cancel30 结算 fail、human c25 无 20% 余量）、S3d 待启动**（SPEC v5.16；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
+> **当前状态（截至 2026-12-26）**：P1-Tn / P2-Mn / P3-En / P4-Sn 的开发工作包全部交付（`m-p1` / `m-p2` / `m-p3` / `m-p4`）；**P6-Sm 多人机共享模拟金融市场 S0 与 S1（S1a–S1e）已完成，S2 已完成（S2a 多交易日推进 + 赛季结算 + 绩效 + 多赛季隔离、S2b AI Runner + 动态人群配置、S2c Surveillance 扩展 + 准入前约束 + 暂停恢复、S2d 已回测日线策略 `pre_open` 决策运行器、S2e AI 校准 `ai_constraints_v1` + 前端工作台 + S2 验收），S3 已完成：S3a 基准工具与测量契约、S3b 云 8C16G 单机场景 1 独立基准、S3c 同机现有 QuantSage CPU-only 栈混合负载场景 2、S3d 容量定档 / SLO 修订 / 推荐配置（独立 C_order 600 / C_settle 151.78 / 推荐 110 AI；混合 C_order 300 / C_settle 61.16 / 默认推荐 55 AI；SLO 数值不变 + 适用口径；用户 2026-12-26 确认）、S4 待启动**（SPEC v5.17；前置：P5 必要基础能力：Go 基础服务、鉴权、数据库迁移、基础可观测性、可靠事件处理）。范围冻结暂缓。
 >
 > 本文只回答「做到哪了、还剩什么」。功能定义与验收见 [PRD](docs/PRD.md)，技术契约与逐项读数见 [SPEC](docs/specs/)，里程碑交付见 [CHANGELOG](CHANGELOG.md)。
 
@@ -23,13 +23,14 @@
 | P6-Sm S3a | ✅ 已完成（2026-12-26） | 基准工具与测量契约：`market/cmd/market-bench`（`seed` / `load http` / `load ws` / `micro` / `replay` / `monitor` / `summarize` / `cleanup`）、`market/internal/bench` 单元 + 真 PG 测试、`MARKET_DB_MAX_CONNS` / `MARKET_DB_MIN_CONNS`、`market/scripts/bench/run_smoke.sh` 本地冒烟（对账 0 差异；标注 local smoke / not capacity）；SPEC v5.12；详见私有 `P6-S3.md` |
 | P6-Sm S3b | ✅ 已完成（2026-12-26） | 云 8C16G 单机场景 1 独立基准：4 shard × 4 engine + 4 shard 亲和 settler（`MARKET_ENGINE_SHARDS` / `MARKET_SETTLER_SHARDS`）、engine 租约续租修复、`seed --seed-shares` / `load http --buy-ratio`；微基准 308k–343k orders/s；replay 1M PG LoadEngine 3.6s；矩阵+30 分钟长稳全档对账 0 差异；`C_order≈600` 命令/s、`C_intake≈1,210` req/s（分散）/845（同账户）、`C_settle≈152` trades/s（安全档 60%）；真人安全档 c25；同 leader 重启 ≈229ms / 新 leader 接管 ≈10.03s；WS 500/1000×10 频道与 AI Runner 单进程有效周期为已知限制；SPEC v5.14；报告私有 `P6-S3b-场景1.md`、脚本 `market/scripts/bench/cloud/` |
 | P6-Sm S3c | ✅ 已完成（2026-12-26） | 混合场景 2：同一台 8C16G + 同 PG 实例分库 + 现有 QuantSage CPU-only 栈（API 1 worker / RAG 真模型 / Qdrant 全量 `cn_events_v1` / 回测 worker；不启动前端）；固定背景基线（host CPU avg 97.2%、rerank p50 8.07 s、embed p50 225 ms、API read p99 42.9 ms）；混合矩阵：rate r360 已 fail（engine 572.6 ms / cancel 546.4 ms）→ C_order <360 命令/s，r600/r800 8.3/12.6 s；cancel30 settle p95 4.88 s / 74.9 trades/s（-50.7%）fail；human c25 严格 pass 无 20% 余量、c50 fail；E2E AI 5 档全 pass 但 Runner cycles 降 25–67%；30 分钟混合长稳 human c25 全 SLO pass / 0 error / 31,128 trades 全 settled / 对账 0 差异；全档对账 passed / 0 breaks；SPEC v5.16；报告私有 `P6-S3c-混合场景.md`、结果 `baseline/s3c-env-20261226-1130/` |
-| P6-Sm S3d–S5 | ⏳ 待启动 | S3d 容量报告与定档（含 SLO 修订、`ai_population_config` 推荐版本，需用户确认）→ S4 两台 8C16G 双机 + 可选完整 DB HA → S5 长稳压测收口 |
+| P6-Sm S3d | ✅ 已完成（2026-12-26） | 容量报告 + SLO 修订 + 推荐配置（用户确认）：独立 C_order 600 / C_settle 151.78 / human c25 / `N_ai_max=192.58` → `s3-standalone-v1` 110 AI（11×10，0.571）；混合 C_order 300 / C_settle 61.16 / human c10 / `N_ai_max=84.61` → **默认推荐 `s3-same-host-v1` 55 AI（11×5，0.650）**；SLO 数值不变 + 适用口径（WS 目标负载、混合 CPU 无 20% 余量、内存 WAL 磁盘、RTO、背景传输错误单列）；S3d 补充诊断（mixed-rate-lower r100–r300 / mixed-settlement-ladder rate100–250 / mixed-human c10 / kept ai100 成交统计）全档对账 passed / 0 breaks；SPEC v5.17；私有 `P6-S3-容量报告.md`、`P6-S3-验收.md`、`P6-S3-ai-population-recommendations.json` |
+| P6-Sm S4–S5 | ⏳ 待启动 | S4 两台 8C16G 双机部署与故障演练（可选完整 DB HA）→ S5 长稳压测收口 |
 
 **P4-Sn 定位**：经过压测与故障演练验证的**单机工程化方案**，不是生产级高可用 / SLA。
 
 **P6-Sm 定位**：单一全局市场 + 固定 8 周赛季的多人机共享模拟市场；真人与零 LLM 成本 AI 共享订单簿 / 撮合，复式账本 + 异步幂等清算 + 对账，AI 两维标签与统一规则。交付按 **S0–S5 分级验证**，报告如实记录环境；**不将双机应用部署写成完整 HA，不把本地多进程写成多机 HA，不预设参与人数 / 固定 AI 数量**。功能与验收见 [PRD §2.5](docs/PRD.md#25-p6-sm--多人机共享模拟金融市场)，技术契约见 [P6-Sm SPEC](docs/specs/P6-Sm.md)。
 
-**下一步**：P6-Sm S3c 混合场景已完成（2026-12-26，SPEC v5.16；全档对账 0 差异；混合下 CPU-only RAG 占满 8 核，S3b 独立容量不可外推）；下一步 S3d 容量报告与定档（SLO 修订、`ai_population_config` 推荐版本、最终容量配置需用户确认；可评估补测混合更低速率档 r200/r300）；遗留审计剩余项按计划收口。
+**下一步**：P6-Sm S3 已完成（S3a–S3d，SPEC v5.17；容量定档 / SLO 修订 / 推荐配置经用户确认；全档对账 0 差异；混合 CPU 无 20% 余量等边界已记录）；下一步 S4 两台 8C16G 双机 + 可选完整 DB HA（新会话新建实例）；遗留审计剩余项按计划收口。
 
 ## 2. 关键读数（单机演练，标注日期）
 

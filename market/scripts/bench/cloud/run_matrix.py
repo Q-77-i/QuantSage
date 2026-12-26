@@ -787,7 +787,7 @@ def scenario_tiers(scenario):
                           "background": {"warmup_s": 5.0}})
     elif scenario == "mixed-human":
         seed = ["--symbols", "8", "--shards", "4", "--humans", "64", "--ai-total", "0", "--seed-shares", "100000"]
-        for idx, conc in [(2, 25), (3, 50)]:
+        for idx, conc in [(1, 10), (2, 25), (3, 50)]:
             label = f"c{conc}"
             def loads_fn(td, conc=conc, idx=idx, label=label):
                 return [{"name": "load-http", "argv": [
@@ -850,6 +850,38 @@ def scenario_tiers(scenario):
         tiers.append({"label": label, "index": 1, "seed": seed, "loads": loads_fn,
                       "warmup": 1.0, "drain_timeout": "300s",
                       "engine_grace": 10.0, "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-rate-lower":
+        # S3d supplementary diagnostics (below S3c r360): same load as mixed-rate.
+        seed = ["--symbols", "8", "--shards", "4", "--humans", "256", "--ai-total", "0", "--seed-shares", "1000000"]
+        for idx, rate in enumerate([100, 150, 200, 250, 300], 1):
+            label = f"r{rate}"
+            def loads_fn(td, rate=rate, idx=idx, label=label):
+                return [{"name": "load-http", "argv": [
+                    BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                    "--base-url", BASE, "--scenario", "mixed-rate-lower", "--tier", label, "--tier-index", str(idx),
+                    "--rate", str(rate), "--concurrency", "32", "--duration", "15s",
+                    "--accounts", "256", "--symbols", "8", "--qty", "100", "--buy-ratio", "0",
+                    "--cancel-ratio", "0.5", "--market-ratio", "0", "--read-ratio", "0",
+                    "--price-mode", "passive", "--out", str(td / "runs" / "load-http.json")]}]
+            tiers.append({"label": label, "index": idx, "seed": seed, "loads": loads_fn,
+                          "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-settlement-ladder":
+        # S3d supplementary diagnostics: open-loop action rate ladder, same
+        # settlement fixture as mixed-settlement/cancel30.
+        seed = ["--symbols", "10", "--shards", "4", "--humans", "64", "--ai-total", "0", "--seed-shares", "1000000"]
+        for idx, rate in enumerate([100, 150, 200, 250], 1):
+            label = f"rate{rate}"
+            def loads_fn(td, rate=rate, idx=idx, label=label):
+                return [{"name": "load-http", "argv": [
+                    BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                    "--base-url", BASE, "--scenario", "mixed-settlement-ladder", "--tier", label, "--tier-index", str(idx),
+                    "--rate", str(rate), "--concurrency", "32", "--duration", "10s",
+                    "--accounts", "64", "--symbols", "10", "--qty", "100", "--buy-ratio", "0.5",
+                    "--cancel-ratio", "0.3", "--market-ratio", "0", "--read-ratio", "0",
+                    "--price-mode", "mixed", "--price-offset-bps", "100",
+                    "--out", str(td / "runs" / "load-http.json")]}]
+            tiers.append({"label": label, "index": idx, "seed": seed, "loads": loads_fn,
+                          "background": {"warmup_s": 5.0}})
     return tiers
 
 
