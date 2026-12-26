@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""P6-Sm S3b scenario-1 matrix runner (cloud-side, private baseline tool).
+"""P6-Sm S3b/S3c matrix runner (cloud-side, private baseline tool).
 
 Usage: run_matrix.py <out_root> <scenario> [tier ...]
-Scenarios: intake, settlement, human, ws, recovery, e2e-ai, ai-synthetic
+S3b standalone scenarios: intake, settlement, human, ws, recovery, recovery-newid,
+  e2e-ai, ai-synthetic, rate-ladder, tune-shards, tune-settler, soak
+S3c mixed scenarios (fixed QuantSage background load on the same host):
+  rate-r360, mixed-rate, mixed-human, mixed-settlement, mixed-ai, mixed-soak,
+  background-only
 """
 import datetime
 import json
@@ -25,7 +29,18 @@ PORT = int(os.environ.get("MARKET_BENCH_HTTP_PORT", "18090"))
 BASE = f"http://127.0.0.1:{PORT}"
 PG_CONTAINER = os.environ.get("MARKET_BENCH_PG_CONTAINER", "quantsage-market-bench-market-postgres-1")
 SNAPSHOT_EVERY = os.environ.get("MARKET_BENCH_SNAPSHOT_EVERY", "5000")
-GIT_COMMIT = os.environ.get("MARKET_BENCH_GIT_COMMIT", "1215141+s3b")
+GIT_COMMIT = os.environ.get("MARKET_BENCH_GIT_COMMIT", "1dc7bd1+s3c")
+APP_PYTHON = os.environ.get("S3C_APP_PYTHON", f"{BENCH_ROOT}/app/backend/.venv/bin/python")
+BACKGROUND_SCRIPT = os.environ.get("S3C_BACKGROUND_SCRIPT", f"{BENCH_ROOT}/scripts/background_load.py")
+MIXED_MONITOR_SCRIPT = os.environ.get("S3C_MIXED_MONITOR", f"{BENCH_ROOT}/scripts/mixed_monitor.py")
+APP_API_URL = os.environ.get("S3C_APP_API_URL", "http://127.0.0.1:8000")
+APP_RAG_URL = os.environ.get("S3C_APP_RAG_URL", "http://127.0.0.1:8200")
+APP_ENV = os.environ.get("S3C_APP_ENV", f"{BENCH_ROOT}/app/.env")
+APP_EVENTS_DIR = os.environ.get("S3C_EVENTS_DIR", f"{BENCH_ROOT}/app/data/events")
+MIXED_BG_WARMUP_S = float(os.environ.get("S3C_BG_WARMUP_S", "5"))
+MIXED_BG_CAP_S = os.environ.get("S3C_BG_CAP_S", "7200")
+BG_ONLY_DURATION = float(os.environ.get("S3C_BG_ONLY_DURATION", "300"))
+MIXED_SCENARIOS = {"mixed-rate", "mixed-human", "mixed-settlement", "mixed-ai", "mixed-soak"}
 
 
 def now_iso():
@@ -142,9 +157,151 @@ def wait_log_contains(path, needle, timeout=60.0):
     return False
 
 
+def wait_app_ready(timeout=60.0, require_models=True):
+    """Wait for the existing QuantSage API + RAG service (mixed scenario precondition)."""
+    deadline = time.time() + timeout
+    api_ok = False
+    rag_ok = False
+    models = {}
+    last = ""
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen(APP_API_URL + "/health", timeout=2) as resp:
+                api_ok = resp.status == 200
+        except Exception as exc:
+            api_ok = False
+            last = str(exc)
+        try:
+            with urllib.request.urlopen(APP_RAG_URL + "/health", timeout=2) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+                rag_ok = payload.get("status") == "ok"
+                models = payload.get("models") or {}
+        except Exception as exc:
+            rag_ok = False
+            last = str(exc)
+        if not require_models:
+            if api_ok and rag_ok:
+                return True, {"api": api_ok, "rag": rag_ok, "models": models}
+        elif api_ok and rag_ok and models.get("embedder") and models.get("reranker"):
+            return True, {"api": api_ok, "rag": rag_ok, "models": models}
+        time.sleep(0.5)
+    return False, {"api": api_ok, "rag": rag_ok, "models": models, "last_error": last}
+
+
+def start_mixed_background(out_root, tier_dir, meta, roles, background):
+    auth_file = str(Path(out_root) / "background-auth.json")
+    ready_file = tier_dir / "background-ready.json"
+    bg_argv = [
+        APP_PYTHON, BACKGROUND_SCRIPT,
+        "--duration", MIXED_BG_CAP_S,
+        "--out", str(tier_dir / "background.json"),
+        "--auth-file", auth_file,
+        "--ready-file", str(ready_file),
+        "--api-url", APP_API_URL,
+        "--rag-url", APP_RAG_URL,
+        "--app-env", APP_ENV,
+        "--events-dir", APP_EVENTS_DIR,
+    ]
+    roles["background"] = start_proc(
+        "background", bg_argv, tier_dir / "logs" / "background.log"
+    )
+    mm_argv = [
+        APP_PYTHON, MIXED_MONITOR_SCRIPT,
+        "--out", str(tier_dir / "mixed-monitor.csv"),
+        "--duration", MIXED_BG_CAP_S,
+    ]
+    roles["mixed-monitor"] = start_proc(
+        "mixed-monitor", mm_argv, tier_dir / "logs" / "mixed-monitor.log"
+    )
+    ready_timeout = float(background.get("ready_timeout_s", 180.0))
+    deadline = time.time() + ready_timeout
+    while time.time() < deadline and not ready_file.exists():
+        if roles["background"]["proc"].poll() is not None:
+            break
+        time.sleep(0.2)
+    post_ready_s = float(background.get("warmup_s", MIXED_BG_WARMUP_S))
+    if ready_file.exists():
+        time.sleep(post_ready_s)
+    meta["background"] = {
+        "duration_cap_s": MIXED_BG_CAP_S,
+        "ready_timeout_s": ready_timeout,
+        "post_ready_s": post_ready_s,
+        "ready": ready_file.exists(),
+        "argv": bg_argv,
+        "stopped_after_summarize": True,
+    }
+
+
+def stop_mixed_background(tier_dir, meta, roles):
+    if "background" not in roles:
+        return
+    stop_rc = stop_proc(roles["background"], grace=45)
+    meta["background_stop_rc"] = stop_rc
+    meta["background_exists"] = (Path(tier_dir) / "background.json").exists()
+    meta["background_stopped_at"] = now_iso()
+    if "mixed-monitor" in roles:
+        meta["mixed_monitor_stop_rc"] = stop_proc(roles["mixed-monitor"], grace=10)
+
+
+def run_background_only(out_root, duration_s=300):
+    tier_dir = Path(out_root) / "background-only" / f"bg{int(duration_s)}s"
+    if tier_dir.exists():
+        shutil.rmtree(tier_dir)
+    (tier_dir / "logs").mkdir(parents=True)
+    meta = {
+        "scenario": "background-only", "tier": f"bg{int(duration_s)}s",
+        "git_commit": GIT_COMMIT, "started_at": now_iso(), "duration_s": duration_s,
+    }
+    roles = {}
+    t0 = time.time()
+    try:
+        auth_file = str(Path(out_root) / "background-auth.json")
+        bg_argv = [
+            APP_PYTHON, BACKGROUND_SCRIPT,
+            "--duration", str(duration_s),
+            "--out", str(tier_dir / "background.json"),
+            "--auth-file", auth_file,
+            "--api-url", APP_API_URL,
+            "--rag-url", APP_RAG_URL,
+            "--app-env", APP_ENV,
+            "--events-dir", APP_EVENTS_DIR,
+        ]
+        mm_argv = [
+            APP_PYTHON, MIXED_MONITOR_SCRIPT,
+            "--out", str(tier_dir / "mixed-monitor.csv"),
+            "--duration", str(duration_s + 5),
+        ]
+        roles["background"] = start_proc(
+            "background", bg_argv, tier_dir / "logs" / "background.log"
+        )
+        roles["mixed-monitor"] = start_proc(
+            "mixed-monitor", mm_argv, tier_dir / "logs" / "mixed-monitor.log"
+        )
+        p = roles["background"]["proc"]
+        try:
+            meta["background_rc"] = p.wait(timeout=int(duration_s + 120))
+        except subprocess.TimeoutExpired:
+            p.kill()
+            meta["background_rc"] = -9
+        meta["background_exists"] = (tier_dir / "background.json").exists()
+        meta["mixed_monitor_stop_rc"] = stop_proc(roles["mixed-monitor"], grace=10)
+    except Exception as exc:
+        meta["error"] = f"{type(exc).__name__}: {exc}"
+    finally:
+        for name, r in list(roles.items()):
+            try:
+                stop_proc(r, grace=10)
+            except Exception:
+                pass
+        meta["ended_at"] = now_iso()
+        meta["duration_seconds"] = round(time.time() - t0, 2)
+        write_json(tier_dir / "meta.json", meta)
+    return meta
+
+
 def run_tier(out_root, scenario, tier, tier_index, seed_args, loads_fn, engines=4, settlers=4,
              ai=None, warmup=1.0, kill_plan=None, note="", engine_grace=5.0, drain_timeout="240s",
-             extra_sql=None, ai_wait_cycle=False, settler_shards=True):
+             extra_sql=None, ai_wait_cycle=False, settler_shards=True, background=None):
     t0 = time.time()
     tier_dir = Path(out_root) / scenario / tier
     if tier_dir.exists():
@@ -156,7 +313,7 @@ def run_tier(out_root, scenario, tier, tier_index, seed_args, loads_fn, engines=
         "git_commit": GIT_COMMIT, "started_at": now_iso(),
         "engine_processes": engines, "settler_processes": settlers,
         "snapshot_every": SNAPSHOT_EVERY, "ai": ai, "note": note,
-        "seed_args": seed_args,
+        "seed_args": seed_args, "background_requested": bool(background),
     }
     roles = {}
     sampler = None
@@ -218,6 +375,8 @@ def run_tier(out_root, scenario, tier, tier_index, seed_args, loads_fn, engines=
         if ai and ai_wait_cycle:
             ok = wait_log_contains(tier_dir / "logs" / "ai.log", "ai cycle", timeout=90)
             meta["ai_first_cycle_within_90s"] = ok
+        if background:
+            start_mixed_background(out_root, tier_dir, meta, roles, background)
 
         # loads
         load_specs = loads_fn(tier_dir)
@@ -284,6 +443,8 @@ def run_tier(out_root, scenario, tier, tier_index, seed_args, loads_fn, engines=
                 sum_rc = -9
         meta["summarize_rc"] = sum_rc
         meta["summary_exists"] = (tier_dir / "summary.json").exists()
+        if background:
+            stop_mixed_background(tier_dir, meta, roles)
 
         # extra queries
         extra = {"queries": {}, "ai_cycles": None}
@@ -597,6 +758,98 @@ def scenario_tiers(scenario):
         tiers.append({"label": label, "index": 1, "seed": seed, "loads": loads_fn,
                       "warmup": 1.0, "drain_timeout": "300s",
                       "engine_grace": 10.0})
+    elif scenario == "rate-r360":
+        seed = ["--symbols", "8", "--shards", "4", "--humans", "256", "--ai-total", "0", "--seed-shares", "1000000"]
+        label = "r360"
+        def loads_fn(td):
+            return [{"name": "load-http", "argv": [
+                BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                "--base-url", BASE, "--scenario", "rate-r360", "--tier", label, "--tier-index", "1",
+                "--rate", "360", "--concurrency", "32", "--duration", "15s",
+                "--accounts", "256", "--symbols", "8", "--qty", "100", "--buy-ratio", "0",
+                "--cancel-ratio", "0.5", "--market-ratio", "0", "--read-ratio", "0",
+                "--price-mode", "passive", "--out", str(td / "runs" / "load-http.json")]}]
+        tiers.append({"label": label, "index": 1, "seed": seed, "loads": loads_fn,
+                      "note": "S3c independent control for r360"})
+    elif scenario == "mixed-rate":
+        seed = ["--symbols", "8", "--shards", "4", "--humans", "256", "--ai-total", "0", "--seed-shares", "1000000"]
+        for idx, rate in [(1, 360), (5, 600), (6, 800)]:
+            label = f"r{rate}"
+            def loads_fn(td, rate=rate, idx=idx, label=label):
+                return [{"name": "load-http", "argv": [
+                    BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                    "--base-url", BASE, "--scenario", "mixed-rate", "--tier", label, "--tier-index", str(idx),
+                    "--rate", str(rate), "--concurrency", "32", "--duration", "15s",
+                    "--accounts", "256", "--symbols", "8", "--qty", "100", "--buy-ratio", "0",
+                    "--cancel-ratio", "0.5", "--market-ratio", "0", "--read-ratio", "0",
+                    "--price-mode", "passive", "--out", str(td / "runs" / "load-http.json")]}]
+            tiers.append({"label": label, "index": idx, "seed": seed, "loads": loads_fn,
+                          "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-human":
+        seed = ["--symbols", "8", "--shards", "4", "--humans", "64", "--ai-total", "0", "--seed-shares", "100000"]
+        for idx, conc in [(2, 25), (3, 50)]:
+            label = f"c{conc}"
+            def loads_fn(td, conc=conc, idx=idx, label=label):
+                return [{"name": "load-http", "argv": [
+                    BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                    "--base-url", BASE, "--scenario", "mixed-human", "--tier", label, "--tier-index", str(idx),
+                    "--concurrency", str(conc), "--duration", "15s", "--accounts", "64",
+                    "--symbols", "8", "--qty", "100", "--buy-ratio", "0.5", "--cancel-ratio", "0.1",
+                    "--read-ratio", "0.2", "--price-mode", "mixed", "--price-offset-bps", "100",
+                    "--think-ms", "500", "--out", str(td / "runs" / "load-http.json")]}]
+            tiers.append({"label": label, "index": idx, "seed": seed, "loads": loads_fn,
+                          "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-settlement":
+        seed = ["--symbols", "10", "--shards", "4", "--humans", "64", "--ai-total", "0", "--seed-shares", "1000000"]
+        label = "cancel30"
+        def loads_fn(td):
+            return [{"name": "load-http", "argv": [
+                BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                "--base-url", BASE, "--scenario", "mixed-settlement", "--tier", label, "--tier-index", "2",
+                "--concurrency", "8", "--duration", "10s", "--accounts", "64",
+                "--symbols", "10", "--qty", "100", "--buy-ratio", "0.5",
+                "--cancel-ratio", "0.3", "--market-ratio", "0", "--read-ratio", "0",
+                "--price-mode", "mixed", "--price-offset-bps", "100", "--think-ms", "10",
+                "--out", str(td / "runs" / "load-http.json")]}]
+        tiers.append({"label": label, "index": 2, "seed": seed, "loads": loads_fn,
+                      "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-ai":
+        ai_tiers = [
+            (2, "ai100-t1hz-s10", 100, 1000, 10),
+            (3, "ai200-t1hz-s10", 200, 1000, 10),
+            (4, "ai400-t1hz-s10", 400, 1000, 10),
+            (5, "ai800-t1hz-s10", 800, 1000, 10),
+            (9, "ai100-t1hz-s30", 100, 1000, 30),
+        ]
+        for idx, label, n_ai, poll_ms, symbols in ai_tiers:
+            seed = ["--symbols", str(symbols), "--shards", "4", "--humans", "4",
+                    "--ai-total", str(n_ai), "--seed-shares", "1000000"]
+            def loads_fn(td, label=label, idx=idx, symbols=symbols):
+                return [{"name": "load-http", "argv": [
+                    BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                    "--base-url", BASE, "--scenario", "mixed-ai", "--tier", label, "--tier-index", str(idx),
+                    "--concurrency", "4", "--duration", "20s", "--accounts", "4",
+                    "--symbols", str(symbols), "--qty", "100", "--buy-ratio", "0.5", "--cancel-ratio", "0",
+                    "--market-ratio", "0", "--read-ratio", "0", "--price-mode", "aggressive",
+                    "--price-offset-bps", "100", "--think-ms", "100",
+                    "--out", str(td / "runs" / "load-http.json")]}]
+            tiers.append({"label": label, "index": idx, "seed": seed, "loads": loads_fn,
+                          "ai": {"poll_ms": poll_ms}, "warmup": 1.0, "ai_wait_cycle": False,
+                          "drain_timeout": "240s", "background": {"warmup_s": 5.0}})
+    elif scenario == "mixed-soak":
+        seed = ["--symbols", "8", "--shards", "4", "--humans", "64", "--ai-total", "0", "--seed-shares", "1000000"]
+        label = "human25-ai0-30m"
+        def loads_fn(td):
+            return [{"name": "load-http", "argv": [
+                BIN_BENCH, "load", "http", "--seed-file", str(td / "seed.json"),
+                "--base-url", BASE, "--scenario", "mixed-soak", "--tier", label, "--tier-index", "1",
+                "--concurrency", "25", "--duration", "1800s", "--accounts", "64",
+                "--symbols", "8", "--qty", "100", "--buy-ratio", "0.5", "--cancel-ratio", "0.1",
+                "--read-ratio", "0.2", "--price-mode", "mixed", "--price-offset-bps", "100",
+                "--think-ms", "500", "--out", str(td / "runs" / "load-http.json")]}]
+        tiers.append({"label": label, "index": 1, "seed": seed, "loads": loads_fn,
+                      "warmup": 1.0, "drain_timeout": "300s",
+                      "engine_grace": 10.0, "background": {"warmup_s": 5.0}})
     return tiers
 
 
@@ -607,6 +860,20 @@ def main():
     out_root = Path(sys.argv[1])
     scenario = sys.argv[2]
     wanted = set(sys.argv[3:])
+    if scenario in MIXED_SCENARIOS or scenario == "background-only":
+        ok, info = wait_app_ready(timeout=90)
+        if not ok:
+            print("APP_NOT_READY", json.dumps(info, ensure_ascii=False), flush=True)
+            sys.exit(1)
+        print(f"app_ready={json.dumps(info, ensure_ascii=False)}", flush=True)
+    if scenario == "background-only":
+        meta = run_background_only(out_root, duration_s=BG_ONLY_DURATION)
+        print(json.dumps({k: meta.get(k) for k in (
+            "scenario", "tier", "error", "background_rc", "background_exists",
+            "duration_seconds")}, ensure_ascii=False), flush=True)
+        if meta.get("error"):
+            print("TIER_ERROR", meta.get("error"), flush=True)
+        return
     tiers = scenario_tiers(scenario)
     if wanted:
         tiers = [t for t in tiers if t["label"] in wanted]
@@ -625,8 +892,9 @@ def main():
             drain_timeout=t.get("drain_timeout", "240s"),
             ai_wait_cycle=t.get("ai_wait_cycle", False),
             settler_shards=t.get("settler_shards", True),
+            background=t.get("background"),
         )
-        print(json.dumps({k: meta.get(k) for k in ("scenario", "tier", "error", "seed_rc", "summarize_rc", "summary_exists", "duration_seconds")}, ensure_ascii=False), flush=True)
+        print(json.dumps({k: meta.get(k) for k in ("scenario", "tier", "error", "seed_rc", "summarize_rc", "summary_exists", "background_exists", "duration_seconds")}, ensure_ascii=False), flush=True)
         if meta.get("error"):
             print("TIER_ERROR", meta.get("error"), flush=True)
 

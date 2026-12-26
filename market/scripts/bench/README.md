@@ -30,9 +30,9 @@ MARKET_BENCH_ADMIN_DSN="postgres://quantsage:local-dev-only@127.0.0.1:5543/quant
 | `summarize` | 读 `runs/*.json` + DB 时间窗 → 逐档 SLO 判定、DB 派生分位（引擎处理 / 撤单 / 清算 lag）、计数与观测速率、对账、饱和档 / 安全档、`N_ai_max` 公式；输出 `summary.json` + `summary.md` |
 | `cleanup` | 删 `seed` 建的临时库（幂等；只删 `qs_market_bench_` / `qs_market_replay_` 前缀） |
 
-## 云上 S3b 场景 1
+## 云上 S3b 场景 1 / S3c 混合场景
 
-`cloud/` 提供单台 8C16G Linux 云主机的场景 1 编排脚本（`docker-compose.bench.yml` + `run_matrix.py` + 说明），覆盖 micro/replay 之外的 intake / settlement / human / ws / recovery / recovery-newid / ai-synthetic / e2e-ai / rate-ladder / tune-shards / tune-settler / soak。说明见 [cloud/README.md](cloud/README.md)；只做独立场景，不含 S3c 混合负载与 S3d 定档。
+`cloud/` 提供单台 8C16G Linux 云主机的基准编排脚本（`docker-compose.bench.yml` + `run_matrix.py` + `background_load.py` + `mixed_monitor.py` + 说明）：S3b 场景 1 覆盖 intake / settlement / human / ws / recovery / recovery-newid / ai-synthetic / e2e-ai / rate-ladder / tune-shards / tune-settler / soak；S3c 场景 2 在同机现有 QuantSage CPU-only RAG / 回测 / API 固定背景负载下复测 rate-r360 / mixed-rate / mixed-human / mixed-settlement / mixed-ai / mixed-soak / background-only。说明见 [cloud/README.md](cloud/README.md)；最终容量定档在 S3d。
 
 ## 口径要点
 
