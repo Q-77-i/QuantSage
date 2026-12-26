@@ -104,7 +104,7 @@ func newLogger(stderr io.Writer) *slog.Logger {
 }
 
 func openPool(ctx context.Context, dsn string, stdout, stderr io.Writer) (*pgxpool.Pool, bool) {
-	pool, err := pgxpool.New(ctx, dsn)
+	pool, err := newPool(ctx, dsn)
 	if err != nil {
 		fmt.Fprintf(stderr, "connect database: %v\n", err)
 		return nil, false
