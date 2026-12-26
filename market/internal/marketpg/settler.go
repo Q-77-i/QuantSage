@@ -47,10 +47,52 @@ type settlementTask struct {
 }
 
 func (s *Settler) recordFailure(ctx context.Context, taskID int64, cause error) {
-	_, _ = s.Pool.Exec(ctx, `
+	recordSettlementFailure(ctx, s.Pool, taskID, cause)
+}
+
+func recordSettlementFailure(ctx context.Context, pool *pgxpool.Pool, taskID int64, cause error) {
+	_, _ = pool.Exec(ctx, `
 		UPDATE market.settlement_tasks
 		SET attempts = attempts + 1, last_error = $2
 		WHERE id = $1`, taskID, cause.Error())
+}
+
+// applyClaimedTask applies one claimed task inside tx and marks it done. The
+// settled_events unique constraint is the idempotency gate: only the
+// transaction that inserts the event applies it; a duplicate is acknowledged
+// without touching balances.
+func applyClaimedTask(ctx context.Context, tx pgx.Tx, settler *Settler, task *settlementTask) error {
+	var inserted string
+	err := tx.QueryRow(ctx, `
+		INSERT INTO market.settled_events (event_id) VALUES ($1)
+		ON CONFLICT (event_id) DO NOTHING
+		RETURNING event_id::text`, uuidParam(task.EventID)).Scan(&inserted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		_, err := tx.Exec(ctx, `
+			UPDATE market.settlement_tasks
+			SET status='done', attempts=attempts+1, processed_at=now()
+			WHERE id=$1`, task.ID)
+		return err
+	}
+	if err != nil {
+		return err
+	}
+	switch task.TaskType {
+	case "SETTLE_TRADE":
+		err = settler.settleTradeTx(ctx, tx, task)
+	case "RELEASE_RESERVATION":
+		err = settler.releaseReservationTx(ctx, tx, task)
+	default:
+		err = fmt.Errorf("unsupported settlement task %s", task.TaskType)
+	}
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE market.settlement_tasks
+		SET status='done', attempts=attempts+1, last_error='', processed_at=now()
+		WHERE id=$1`, task.ID)
+	return err
 }
 
 // ProcessNext claims the next pending task (ordered by shard, engine_seq, id),
@@ -92,42 +134,9 @@ func (s *Settler) ProcessNext(ctx context.Context) error {
 		}
 		return err
 	}
-	// Idempotency gate: only the transaction that inserts settled_events applies
-	// the task. A duplicate event is acknowledged without touching balances.
-	var inserted string
-	err = tx.QueryRow(ctx, `
-		INSERT INTO market.settled_events (event_id) VALUES ($1)
-		ON CONFLICT (event_id) DO NOTHING
-		RETURNING event_id::text`, uuidParam(task.EventID)).Scan(&inserted)
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, err := tx.Exec(ctx, `
-			UPDATE market.settlement_tasks
-			SET status='done', attempts=attempts+1, processed_at=now()
-			WHERE id=$1`, task.ID); err != nil {
-			return err
-		}
-		return tx.Commit(ctx)
-	}
-	if err != nil {
-		return err
-	}
-	switch task.TaskType {
-	case "SETTLE_TRADE":
-		err = s.settleTradeTx(ctx, tx, &task)
-	case "RELEASE_RESERVATION":
-		err = s.releaseReservationTx(ctx, tx, &task)
-	default:
-		err = fmt.Errorf("unsupported settlement task %s", task.TaskType)
-	}
-	if err != nil {
+	if err := applyClaimedTask(ctx, tx, s, &task); err != nil {
 		_ = tx.Rollback(ctx)
 		s.recordFailure(ctx, task.ID, err)
-		return err
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE market.settlement_tasks
-		SET status='done', attempts=attempts+1, last_error='', processed_at=now()
-		WHERE id=$1`, task.ID); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

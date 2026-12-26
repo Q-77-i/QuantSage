@@ -15,9 +15,12 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/jackc/puddle/v2"
 
 	"quantsage/market/internal/marketpg"
 )
@@ -143,9 +146,12 @@ const (
 	ctxRequestID ctxKey = iota + 1
 	ctxUser
 	ctxPattern
+	ctxErrorCode
 )
 
 type patternHolder struct{ pattern string }
+
+type errorCodeHolder struct{ code string }
 
 func setPattern(r *http.Request, pattern string) {
 	if h, ok := r.Context().Value(ctxPattern).(*patternHolder); ok {
@@ -176,6 +182,9 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	ae := toAPIError(err)
+	if h, ok := r.Context().Value(ctxErrorCode).(*errorCodeHolder); ok {
+		h.code = ae.Code
+	}
 	detail := ae.Detail
 	if detail == nil {
 		detail = map[string]any{}
@@ -190,10 +199,49 @@ func writeError(w http.ResponseWriter, r *http.Request, err error) {
 	})
 }
 
+// isDBUnavailable reports whether err indicates PostgreSQL is unreachable or
+// refusing work (connection failure, shutdown, pool closed, network timeout).
+func isDBUnavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		if strings.HasPrefix(pgErr.Code, "08") {
+			return true
+		}
+		switch pgErr.Code {
+		case "57P01", "57P02", "57P03", "53300":
+			return true
+		}
+		return false
+	}
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		return true
+	}
+	if errors.Is(err, puddle.ErrClosedPool) ||
+		errors.Is(err, net.ErrClosed) ||
+		errors.Is(err, io.EOF) ||
+		errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, os.ErrDeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNREFUSED) ||
+		errors.Is(err, syscall.ECONNRESET) ||
+		errors.Is(err, syscall.EPIPE) {
+		return true
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr)
+}
+
 func toAPIError(err error) *apiError {
 	var ae *apiError
 	if errors.As(err, &ae) {
 		return ae
+	}
+	if isDBUnavailable(err) {
+		return &apiError{Status: 503, Code: "DB_UNAVAILABLE", Message: "数据库暂不可用，请稍后重试"}
 	}
 	var sf *marketpg.SettlementFailedError
 	if errors.As(err, &sf) {
@@ -376,8 +424,10 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			reqID = marketpg.NewUUID()
 		}
 		ph := &patternHolder{}
+		eh := &errorCodeHolder{}
 		ctx := withRequestID(r.Context(), reqID)
 		ctx = context.WithValue(ctx, ctxPattern, ph)
+		ctx = context.WithValue(ctx, ctxErrorCode, eh)
 		r = r.WithContext(ctx)
 		w.Header().Set("X-Request-ID", reqID)
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -421,6 +471,9 @@ func (s *Server) middleware(next http.Handler) http.Handler {
 			pattern = "unmatched"
 		}
 		s.metrics.observe(r.Method, pattern, status, elapsed)
+		if eh.code == "DB_UNAVAILABLE" {
+			s.metrics.dbUnavailableInc()
+		}
 		s.logger.Info("http request",
 			"request_id", reqID, "method", r.Method, "path", r.URL.Path,
 			"pattern", pattern, "status", status, "duration_ms", elapsed.Milliseconds())
@@ -434,15 +487,16 @@ type metricKey struct {
 }
 
 type metrics struct {
-	mu          sync.Mutex
-	requests    map[metricKey]int64
-	durations   map[string]float64
-	durationCnt map[string]int64
-	wsActive    int64
-	wsIn        int64
-	wsOut       int64
-	wsDropped   int64
-	wsConnTotal int64
+	mu                 sync.Mutex
+	requests           map[metricKey]int64
+	durations          map[string]float64
+	durationCnt        map[string]int64
+	wsActive           int64
+	wsIn               int64
+	wsOut              int64
+	wsDropped          int64
+	wsConnTotal        int64
+	dbUnavailableTotal int64
 }
 
 func newMetrics() *metrics {
@@ -484,6 +538,12 @@ func (m *metrics) wsMessage(direction string) {
 func (m *metrics) wsDrop() {
 	m.mu.Lock()
 	m.wsDropped++
+	m.mu.Unlock()
+}
+
+func (m *metrics) dbUnavailableInc() {
+	m.mu.Lock()
+	m.dbUnavailableTotal++
 	m.mu.Unlock()
 }
 
@@ -545,5 +605,8 @@ func (m *metrics) render(now time.Time) string {
 	b.WriteString("# HELP market_ws_dropped_deltas_total Dropped WebSocket deltas for slow consumers.\n")
 	b.WriteString("# TYPE market_ws_dropped_deltas_total counter\n")
 	fmt.Fprintf(&b, "market_ws_dropped_deltas_total %d\n", m.wsDropped)
+	b.WriteString("# HELP market_http_db_unavailable_total HTTP requests answered with 503 DB_UNAVAILABLE.\n")
+	b.WriteString("# TYPE market_http_db_unavailable_total counter\n")
+	fmt.Fprintf(&b, "market_http_db_unavailable_total %d\n", m.dbUnavailableTotal)
 	return b.String()
 }

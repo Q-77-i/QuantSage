@@ -434,6 +434,18 @@ func (s *Server) handleResumeAccount(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, res)
 }
 
+func (s *Server) handleRoleLeases(w http.ResponseWriter, r *http.Request) {
+	leases, err := marketpg.ListRoleLeases(r.Context(), s.cfg.Pool)
+	if err != nil {
+		writeError(w, r, err)
+		return
+	}
+	if leases == nil {
+		leases = []marketpg.RoleLeaseView{}
+	}
+	writeJSON(w, 200, map[string]any{"items": leases})
+}
+
 func (s *Server) handleEngineStatus(w http.ResponseWriter, r *http.Request) {
 	view, err := s.svc.EngineStatus(r.Context(), r.PathValue("id"))
 	if err != nil {

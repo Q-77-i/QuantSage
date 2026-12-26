@@ -324,18 +324,21 @@ func TestLocalMultiProcessRolesAndFaultRecovery(t *testing.T) {
 		"MARKET_LOG_SILENT":     "1",
 	})
 	settler1 := env.startChild("settler", map[string]string{
-		"MARKET_SETTLER_ID":      "settler-1",
-		"MARKET_SETTLER_POLL_MS": "50",
-		"MARKET_LOG_SILENT":      "1",
+		"MARKET_SETTLER_ID":        "settler-1",
+		"MARKET_SETTLER_POLL_MS":   "50",
+		"MARKET_ROLE_LEASE_TTL_MS": "1200",
+		"MARKET_LOG_SILENT":        "1",
 	})
 	controller1 := env.startChild("controller", map[string]string{
 		"MARKET_CONTROLLER_ID":      "controller-1",
 		"MARKET_CONTROLLER_POLL_MS": "50",
+		"MARKET_ROLE_LEASE_TTL_MS":  "1200",
 		"MARKET_LOG_SILENT":         "1",
 	})
 	reconciler1 := env.startChild("reconciler", map[string]string{
 		"MARKET_RECONCILER_ID":         "reconciler-1",
 		"MARKET_RECONCILE_INTERVAL_MS": "200",
+		"MARKET_ROLE_LEASE_TTL_MS":     "1200",
 		"MARKET_LOG_SILENT":            "1",
 	})
 	pids := map[string]int{
@@ -488,9 +491,10 @@ func TestLocalMultiProcessRolesAndFaultRecovery(t *testing.T) {
 		return pending > 0, nil
 	})
 	settler2 := env.startChild("settler", map[string]string{
-		"MARKET_SETTLER_ID":      "settler-2",
-		"MARKET_SETTLER_POLL_MS": "50",
-		"MARKET_LOG_SILENT":      "1",
+		"MARKET_SETTLER_ID":        "settler-2",
+		"MARKET_SETTLER_POLL_MS":   "50",
+		"MARKET_ROLE_LEASE_TTL_MS": "1200",
+		"MARKET_LOG_SILENT":        "1",
 	})
 	recoverSettler := waitPendingZero("settler recovery drained pending tasks")
 	t.Logf("[drill] settler killed pid=%d; replacement settler pid=%d (id=%s); pending settlement drained in %s (since kill %s)",

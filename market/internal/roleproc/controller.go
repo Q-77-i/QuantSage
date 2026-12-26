@@ -28,22 +28,24 @@ func runController(ctx context.Context, stdout, stderr io.Writer) int {
 	}
 	poll := envDurationMS("MARKET_CONTROLLER_POLL_MS", 200*time.Millisecond)
 	svc := marketpg.NewService(pool)
+	lease := newSingletonLease(pool, "controller", id, roleLeaseTTL(), logger)
+	defer lease.releaseOnExit()
 	fmt.Fprintf(stdout, "READY controller %s\n", id)
-	stepClock := func() {
-		clockIDs, err := svc.MarketsWithClock(ctx)
+	stepClock := func(c context.Context) {
+		clockIDs, err := svc.MarketsWithClock(c)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("controller list clock markets failed", "error", err.Error())
 			}
 			return
 		}
 		for _, marketID := range clockIDs {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			stepped, err := svc.StepTradingClock(ctx, marketID, "controller:"+id)
+			stepped, err := svc.StepTradingClock(c, marketID, "controller:"+id)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("controller clock step failed", "market", marketID, "error", err.Error())
 				}
 				continue
@@ -53,22 +55,22 @@ func runController(ctx context.Context, stdout, stderr io.Writer) int {
 			}
 		}
 	}
-	tick := func() {
-		stepClock()
-		ids, err := svc.MarketsAwaitingFinalize(ctx)
+	tick := func(c context.Context) {
+		stepClock(c)
+		ids, err := svc.MarketsAwaitingFinalize(c)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("controller list markets failed", "error", err.Error())
 			}
 			return
 		}
 		for _, marketID := range ids {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			res, done, err := svc.FinalizeCloseDayIfReady(ctx, marketID, "controller:"+id)
+			res, done, err := svc.FinalizeCloseDayIfReady(c, marketID, "controller:"+id)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("controller finalize failed", "market", marketID, "error", err.Error())
 				}
 				continue
@@ -78,10 +80,15 @@ func runController(ctx context.Context, stdout, stderr io.Writer) int {
 			}
 		}
 		// A finalized day may immediately roll into the next day (auto_next_day).
-		stepClock()
+		stepClock(c)
 	}
 	for {
-		tick()
+		if ctx.Err() != nil {
+			return 0
+		}
+		if _, err := lease.lead(ctx, tick); err != nil && ctx.Err() == nil {
+			logger.Warn("controller lease error", "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return 0

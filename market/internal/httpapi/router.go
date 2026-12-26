@@ -280,6 +280,14 @@ func (s *Server) dispatchAdmin(w http.ResponseWriter, r *http.Request, rest []st
 		s.serve(w, r, true, "POST /api/v1/admin/market/markets", s.handleCreateMarket)
 		return
 	}
+	if len(rest) == 1 && rest[0] == "role-leases" {
+		if !get {
+			methodNotAllowed(w, r)
+			return
+		}
+		s.serve(w, r, true, "GET /api/v1/admin/market/role-leases", s.handleRoleLeases)
+		return
+	}
 	if len(rest) == 2 && rest[0] == "reconciliations" {
 		if !get {
 			methodNotAllowed(w, r)

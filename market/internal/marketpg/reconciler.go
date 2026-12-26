@@ -94,7 +94,7 @@ func (r *Reconciler) Run(ctx context.Context, marketID, tradeDate, scope, trigge
 	if err := checkI2(ctx, tx, marketID, add); err != nil {
 		return ReconcileResult{}, err
 	}
-	if err := checkI3I4I10(ctx, tx, marketID, tradeDate, add); err != nil {
+	if err := checkI3I4I10(ctx, tx, marketID, tradeDate, scope, add); err != nil {
 		return ReconcileResult{}, err
 	}
 	if err := checkI5(ctx, tx, marketID, add); err != nil {
@@ -169,6 +169,11 @@ func (r *Reconciler) Run(ctx context.Context, marketID, tradeDate, scope, trigge
 	if err := tx.Commit(ctx); err != nil {
 		return ReconcileResult{}, err
 	}
+	if !result.Passed {
+		if err := pauseMarketOnReconcileBreak(ctx, r.Pool, marketID, runID, scope, triggeredBy, len(result.Breaks)); err != nil {
+			return result, fmt.Errorf("reconciliation run %s recorded breaks but auto-pause failed: %w", runID, err)
+		}
+	}
 	return result, nil
 }
 
@@ -221,7 +226,12 @@ func checkI2(ctx context.Context, tx pgx.Tx, marketID string, add addBreakFunc) 
 	return rows.Err()
 }
 
-func checkI3I4I10(ctx context.Context, tx pgx.Tx, marketID, tradeDate string, add addBreakFunc) error {
+func checkI3I4I10(ctx context.Context, tx pgx.Tx, marketID, tradeDate, scope string, add addBreakFunc) error {
+	// In live (on_demand / startup) reconciles, a terminal order whose release
+	// reservation task is still pending has not been released by the async
+	// settler yet; that in-flight state is not an I5 break. daily /
+	// season_close reconciles still require every terminal reservation released.
+	allowPendingRelease := scope == "on_demand" || scope == "startup"
 	// 1) balances == projection of ledger_entries.
 	type balKey struct{ id, bucket string }
 	stored := make(map[balKey]int64)
@@ -461,9 +471,16 @@ func checkI3I4I10(ctx context.Context, tx pgx.Tx, marketID, tradeDate string, ad
 		FROM market.orders o
 		LEFT JOIN market.reservations r ON r.order_id = o.id
 		WHERE o.market_id=$1 AND o.status <> 'REJECTED'
+		  AND NOT ($2::boolean
+		           AND o.status IN ('FILLED','CANCELLED','EXPIRED')
+		           AND COALESCE(r.status, '') <> 'released'
+		           AND EXISTS (SELECT 1 FROM market.settlement_tasks st
+		                       WHERE st.market_id=o.market_id AND st.order_id=o.id
+		                         AND st.task_type='RELEASE_RESERVATION' AND st.status='pending'))
 		  AND (r.id IS NULL
 		       OR (o.status IN ('FILLED','CANCELLED','EXPIRED') AND r.status <> 'released')
-		       OR (o.status NOT IN ('FILLED','CANCELLED','EXPIRED') AND r.status <> 'held'))`, uuidParam(marketID))
+		       OR (o.status NOT IN ('FILLED','CANCELLED','EXPIRED') AND r.status <> 'held'))`,
+		uuidParam(marketID), allowPendingRelease)
 	if err != nil {
 		return err
 	}
@@ -718,6 +735,11 @@ func checkI6(ctx context.Context, tx pgx.Tx, marketID string, add addBreakFunc) 
 }
 
 func checkI7(ctx context.Context, tx pgx.Tx, marketID, scope string, add addBreakFunc) error {
+	// In live (on_demand / startup) reconciles, a trade with a pending
+	// SETTLE_TRADE task is still in flight, not a break (the async settler has
+	// not processed it yet); daily / season_close reconciles still require all
+	// trades settled.
+	allowPendingSettlement := scope == "on_demand" || scope == "startup"
 	// Trades must be settled with exactly one settle_trade ledger transaction.
 	rows, err := tx.Query(ctx, `
 		SELECT t.id::text, t.settlement_status, COUNT(lt.id)
@@ -725,8 +747,12 @@ func checkI7(ctx context.Context, tx pgx.Tx, marketID, scope string, add addBrea
 		LEFT JOIN market.ledger_tx lt
 		  ON lt.market_id=t.market_id AND lt.tx_type='settle_trade' AND lt.ref_id=t.id::text
 		WHERE t.market_id=$1
+		  AND (NOT $2::boolean OR NOT EXISTS (
+		      SELECT 1 FROM market.settlement_tasks st
+		      WHERE st.market_id=t.market_id AND st.trade_id=t.id
+		        AND st.task_type='SETTLE_TRADE' AND st.status='pending'))
 		GROUP BY t.id
-		HAVING t.settlement_status <> 'settled' OR COUNT(lt.id) <> 1`, uuidParam(marketID))
+		HAVING t.settlement_status <> 'settled' OR COUNT(lt.id) <> 1`, uuidParam(marketID), allowPendingSettlement)
 	if err != nil {
 		return err
 	}
@@ -769,10 +795,14 @@ func checkI7(ctx context.Context, tx pgx.Tx, marketID, scope string, add addBrea
 		FROM market.order_fills of
 		JOIN market.trades t ON t.id = of.trade_id
 		WHERE t.market_id=$1
+		  AND (NOT $2::boolean OR NOT EXISTS (
+		      SELECT 1 FROM market.settlement_tasks st
+		      WHERE st.market_id=t.market_id AND st.trade_id=t.id
+		        AND st.task_type='SETTLE_TRADE' AND st.status='pending'))
 		  AND (of.settlement_status <> 'settled' OR of.settled_tx_id IS NULL
 		       OR NOT EXISTS (SELECT 1 FROM market.ledger_tx lt
 		                      WHERE lt.id=of.settled_tx_id AND lt.tx_type='settle_trade' AND lt.ref_id=t.id::text))`,
-		uuidParam(marketID))
+		uuidParam(marketID), allowPendingSettlement)
 	if err != nil {
 		return err
 	}

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -32,19 +33,32 @@ func runSettler(ctx context.Context, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 2
 	}
-	var settler *marketpg.Settler
-	if shardFilter == nil {
-		settler = marketpg.NewSettler(pool)
-	} else {
-		ids := make([]int, 0, len(shardFilter))
-		for id := range shardFilter {
-			ids = append(ids, id)
-		}
-		settler = marketpg.NewSettlerForShards(pool, ids)
+	var shards []int32
+	for shard := range shardFilter {
+		shards = append(shards, int32(shard))
 	}
+	sort.Slice(shards, func(i, j int) bool { return shards[i] < shards[j] })
+	settler := marketpg.NewLeasedSettler(pool, id, roleLeaseTTL(), shards)
+	defer releaseWithFreshContext(func(c context.Context) error {
+		settler.ReleaseAll(c)
+		return nil
+	})
 	fmt.Fprintf(stdout, "READY settler %s\n", id)
 	for {
-		n, err := settler.ProcessAll(ctx)
+		if ctx.Err() != nil {
+			return 0
+		}
+		n, events, err := settler.RunOnce(ctx)
+		for _, ev := range events {
+			switch ev.Action {
+			case "acquired":
+				logger.Info("settler lease acquired", "leader", id, "market", ev.MarketID, "shard", ev.ShardID, "epoch", ev.Epoch)
+			case "lost":
+				logger.Info("settler lease lost", "leader", id, "market", ev.MarketID, "shard", ev.ShardID, "epoch", ev.Epoch)
+			case "released":
+				logger.Info("settler lease released", "leader", id, "market", ev.MarketID, "shard", ev.ShardID, "epoch", ev.Epoch)
+			}
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return 0

@@ -178,7 +178,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if err != nil {
-			writeError(w, r, &apiError{Status: 500, Code: "INTERNAL_ERROR", Message: "服务器内部错误"})
+			writeError(w, r, err)
 			return
 		}
 		if u.Version != claims.Version {

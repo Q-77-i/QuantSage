@@ -28,17 +28,21 @@ func runReconciler(ctx context.Context, stdout, stderr io.Writer) int {
 	}
 	interval := envDurationMS("MARKET_RECONCILE_INTERVAL_MS", 30*time.Second)
 	rec := marketpg.NewReconciler(pool)
+	lease := newSingletonLease(pool, "reconciler", id, roleLeaseTTL(), logger)
+	defer lease.releaseOnExit()
 	first := true
 	fmt.Fprintf(stdout, "READY reconciler %s\n", id)
-	runOnce := func() {
-		rows, err := pool.Query(ctx, `
+	runOnce := func(c context.Context) {
+		rows, err := pool.Query(c, `
 			SELECT m.id::text FROM market.markets m
 			JOIN market.trading_days td ON td.market_id=m.id AND td.trade_date=m.trade_date
 			WHERE m.status <> 'draft'
 			  AND NOT (m.phase='closed' AND td.status NOT IN ('closed','settled'))
+			  AND NOT EXISTS (SELECT 1 FROM market.engine_commands ec WHERE ec.market_id=m.id AND ec.status='pending')
+			  AND NOT EXISTS (SELECT 1 FROM market.settlement_tasks st WHERE st.market_id=m.id AND st.status='pending')
 			ORDER BY m.id`)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("reconciler list markets failed", "error", err.Error())
 			}
 			return
@@ -63,12 +67,12 @@ func runReconciler(ctx context.Context, stdout, stderr io.Writer) int {
 			scope = "startup"
 		}
 		for _, mid := range ids {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			res, err := rec.Run(ctx, mid, "", scope, "reconciler:"+id)
+			res, err := rec.Run(c, mid, "", scope, "reconciler:"+id)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("reconciler run failed", "market", mid, "error", err.Error())
 				}
 				continue
@@ -80,7 +84,12 @@ func runReconciler(ctx context.Context, stdout, stderr io.Writer) int {
 		first = false
 	}
 	for {
-		runOnce()
+		if ctx.Err() != nil {
+			return 0
+		}
+		if _, err := lease.lead(ctx, runOnce); err != nil && ctx.Err() == nil {
+			logger.Warn("reconciler lease error", "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return 0

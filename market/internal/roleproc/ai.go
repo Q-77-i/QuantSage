@@ -28,22 +28,24 @@ func runAI(ctx context.Context, stdout, stderr io.Writer) int {
 	}
 	poll := envDurationMS("MARKET_AI_POLL_MS", 500*time.Millisecond)
 	runner := marketpg.NewAIRunner(pool)
+	lease := newSingletonLease(pool, "ai", id, roleLeaseTTL(), logger)
+	defer lease.releaseOnExit()
 	fmt.Fprintf(stdout, "READY ai %s\n", id)
-	tick := func() {
-		ids, err := runner.MarketsWithActiveAI(ctx)
+	tick := func(c context.Context) {
+		ids, err := runner.MarketsWithActiveAI(c)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("ai list markets failed", "error", err.Error())
 			}
 			return
 		}
 		for _, marketID := range ids {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			res, err := runner.RunMarket(ctx, marketID)
+			res, err := runner.RunMarket(c, marketID)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("ai run market failed", "market", marketID, "error", err.Error())
 				}
 				continue
@@ -59,7 +61,12 @@ func runAI(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 	}
 	for {
-		tick()
+		if ctx.Err() != nil {
+			return 0
+		}
+		if _, err := lease.lead(ctx, tick); err != nil && ctx.Err() == nil {
+			logger.Warn("ai lease error", "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return 0

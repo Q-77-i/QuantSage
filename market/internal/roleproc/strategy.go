@@ -35,22 +35,24 @@ func runStrategy(ctx context.Context, stdout, stderr io.Writer) int {
 	token := strings.TrimSpace(os.Getenv("MARKET_INTERNAL_TOKEN"))
 	client := marketpg.NewHTTPStrategyClient(endpoint, token, timeout)
 	runner := marketpg.NewStrategyRunner(pool, client)
+	lease := newSingletonLease(pool, "strategy", id, roleLeaseTTL(), logger)
+	defer lease.releaseOnExit()
 	fmt.Fprintf(stdout, "READY strategy %s\n", id)
-	tick := func() {
-		ids, err := runner.MarketsWithPendingStrategy(ctx)
+	tick := func(c context.Context) {
+		ids, err := runner.MarketsWithPendingStrategy(c)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("strategy list markets failed", "error", err.Error())
 			}
 			return
 		}
 		for _, marketID := range ids {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			res, err := runner.RunMarket(ctx, marketID)
+			res, err := runner.RunMarket(c, marketID)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("strategy run market failed", "market", marketID, "error", err.Error())
 				}
 				continue
@@ -66,7 +68,12 @@ func runStrategy(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 	}
 	for {
-		tick()
+		if ctx.Err() != nil {
+			return 0
+		}
+		if _, err := lease.lead(ctx, tick); err != nil && ctx.Err() == nil {
+			logger.Warn("strategy lease error", "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return 0

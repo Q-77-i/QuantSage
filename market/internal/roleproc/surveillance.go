@@ -28,22 +28,24 @@ func runSurveillance(ctx context.Context, stdout, stderr io.Writer) int {
 	}
 	interval := envDurationMS("MARKET_SURVEILLANCE_INTERVAL_MS", 5*time.Second)
 	surv := marketpg.NewSurveillance(pool)
+	lease := newSingletonLease(pool, "surveillance", id, roleLeaseTTL(), logger)
+	defer lease.releaseOnExit()
 	fmt.Fprintf(stdout, "READY surveillance %s\n", id)
-	tick := func() {
-		ids, err := marketpg.MarketsForSurveillance(ctx, pool)
+	tick := func(c context.Context) {
+		ids, err := marketpg.MarketsForSurveillance(c, pool)
 		if err != nil {
-			if ctx.Err() == nil {
+			if c.Err() == nil {
 				logger.Warn("surveillance list markets failed", "error", err.Error())
 			}
 			return
 		}
 		for _, marketID := range ids {
-			if ctx.Err() != nil {
+			if c.Err() != nil {
 				return
 			}
-			report, err := surv.RunForMarket(ctx, marketID)
+			report, err := surv.RunForMarket(c, marketID)
 			if err != nil {
-				if ctx.Err() == nil {
+				if c.Err() == nil {
 					logger.Warn("surveillance run failed", "market", marketID, "error", err.Error())
 				}
 				continue
@@ -55,7 +57,12 @@ func runSurveillance(ctx context.Context, stdout, stderr io.Writer) int {
 		}
 	}
 	for {
-		tick()
+		if ctx.Err() != nil {
+			return 0
+		}
+		if _, err := lease.lead(ctx, tick); err != nil && ctx.Err() == nil {
+			logger.Warn("surveillance lease error", "error", err.Error())
+		}
 		select {
 		case <-ctx.Done():
 			return 0
