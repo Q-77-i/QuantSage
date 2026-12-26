@@ -22,6 +22,11 @@ import (
 	"quantsage/market/internal/wsstate"
 )
 
+// relayPublishTimeout bounds one JetStream publish attempt so a NATS outage
+// that leaves an in-flight publish waiting for an ack cannot wedge the relay
+// publisher loop; the message stays unpublished and is retried after reconnect.
+const relayPublishTimeout = 2 * time.Second
+
 type relayChannel struct {
 	ref          marketpg.MarketChannelRef
 	spec         wsstate.Spec
@@ -589,7 +594,10 @@ func (r *relay) publishOnce(ctx context.Context) (int, error) {
 			Header:  nats.Header{},
 		}
 		nmsg.Header.Set("Nats-Msg-Id", wsbus.MsgIDPrefix+row.MarketID+"-"+strconv.FormatInt(row.ID, 10))
-		if _, err := r.js.PublishMsg(nmsg, nats.Context(ctx)); err != nil {
+		pubCtx, cancel := context.WithTimeout(ctx, relayPublishTimeout)
+		_, err = r.js.PublishMsg(nmsg, nats.Context(pubCtx))
+		cancel()
+		if err != nil {
 			_ = marketpg.RecordWSMessagePublishFailure(context.Background(), r.pool, row.ID, err.Error())
 			return published, err
 		}

@@ -43,6 +43,7 @@ usage: bash s4ctl.sh <command> [options]
 commands:
   bootstrap                         build + upload binaries/scripts; init Node B Docker
   deploy [--reseed]                 render env, compose up, seed/reuse DB, start roles
+  reseed                            seed a fresh drill DB, update both envs, restart roles
   smoke [--lb-url URL]              run S4c dual-node smoke and pull baseline results
   collect [--out-dir DIR]           pull redacted env metadata / raw configs
   start [--role ROLE]               start roles on both nodes (all if no role)
@@ -126,13 +127,13 @@ cmd_bootstrap() {
     scp_to "$BUILD_DIR/market-bench" "$node" "$REMOTE_HOME/bin/market-bench.new"
     ssh_node "$node" 'chmod 755 /opt/quantsage/s4/bin/market-core.new /opt/quantsage/s4/bin/market-bench.new && mv -f /opt/quantsage/s4/bin/market-core.new /opt/quantsage/s4/bin/market-core && mv -f /opt/quantsage/s4/bin/market-bench.new /opt/quantsage/s4/bin/market-bench'
     local f
-    for f in roles.sh smoke.py backup.sh restore.sh collect_env.sh; do
+    for f in roles.sh smoke.py backup.sh restore.sh collect_env.sh ops.sh; do
       scp_to "$NODE_SCRIPT_DIR/$f" "$node" "$REMOTE_HOME/scripts/$f"
     done
     for f in compose.s4.yml env.template; do
       scp_to "$NODE_SCRIPT_DIR/$f" "$node" "$REMOTE_HOME/config/$f"
     done
-    ssh_node "$node" 'chmod 755 /opt/quantsage/s4/bin/market-core /opt/quantsage/s4/bin/market-bench /opt/quantsage/s4/scripts/roles.sh /opt/quantsage/s4/scripts/smoke.py /opt/quantsage/s4/scripts/backup.sh /opt/quantsage/s4/scripts/restore.sh /opt/quantsage/s4/scripts/collect_env.sh; chmod 644 /opt/quantsage/s4/config/compose.s4.yml /opt/quantsage/s4/config/env.template'
+    ssh_node "$node" 'chmod 755 /opt/quantsage/s4/bin/market-core /opt/quantsage/s4/bin/market-bench /opt/quantsage/s4/scripts/roles.sh /opt/quantsage/s4/scripts/smoke.py /opt/quantsage/s4/scripts/backup.sh /opt/quantsage/s4/scripts/restore.sh /opt/quantsage/s4/scripts/collect_env.sh /opt/quantsage/s4/scripts/ops.sh; chmod 644 /opt/quantsage/s4/config/compose.s4.yml /opt/quantsage/s4/config/env.template'
     local remote_core remote_bench
     remote_core="$(ssh_node "$node" "sha256sum /opt/quantsage/s4/bin/market-core | awk '{print \$1}'" | tr -d '\r\n')"
     remote_bench="$(ssh_node "$node" "sha256sum /opt/quantsage/s4/bin/market-bench | awk '{print \$1}'" | tr -d '\r\n')"
@@ -445,6 +446,107 @@ REMOTE
   echo "deploy_status=ok seed_action=${seed_action:-unknown}"
 }
 
+cmd_reseed() {
+  require_nodes
+  resolve_private_ips
+  log "stopping roles on both nodes for reseed"
+  ssh_node "$S4_NODE_A" "bash $REMOTE_HOME/scripts/roles.sh stop" >/dev/null 2>&1 || true
+  ssh_node "$S4_NODE_B" "bash $REMOTE_HOME/scripts/roles.sh stop" >/dev/null 2>&1 || true
+
+  log "seeding a fresh drill database on Node A"
+  local seed_out
+  seed_out="$(ssh_node "$S4_NODE_A" bash -s <<'REMOTE'
+set -euo pipefail
+umask 077
+ENV_FILE=/opt/quantsage/s4/config/s4.env
+set -a
+. "$ENV_FILE"
+set +a
+PG_C="$(docker ps -q --filter 'label=com.docker.compose.project=quantsage-market-s4' --filter 'label=com.docker.compose.service=market-postgres' | head -n 1 || true)"
+[[ -n "$PG_C" ]] || { echo "postgres container missing; run deploy first" >&2; exit 1; }
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+OUT_DIR="/opt/quantsage/s4/results/seed-$STAMP"
+mkdir -p "$OUT_DIR"
+chmod 700 "$OUT_DIR"
+ADMIN_DSN="postgres://$S4_PG_USER:$S4_PG_PASSWORD@$S4_NODE_A_IP:5543/${S4_PG_DEFAULT_DB:-quantsage_market}?sslmode=disable"
+SEED_OUT="$(MARKET_BENCH_ADMIN_DSN="$ADMIN_DSN" JWT_SECRET="$JWT_SECRET" /opt/quantsage/s4/bin/market-bench seed \
+  --out-dir "$OUT_DIR" --symbols 8 --humans 10 --ai-total 11 --shards 4 --seed-shares 100000 \
+  --market-name "s4d drill $STAMP")"
+printf '%s\n' "$SEED_OUT" | grep -E '^seeded ' || true
+DB_NAME="$(printf '%s\n' "$SEED_OUT" | sed -n 's/^seeded database=\([^ ]*\).*/\1/p' | head -n 1)"
+[[ -n "$DB_NAME" ]] || { echo "cannot parse seeded database from market-bench seed output" >&2; exit 1; }
+NEW_DB_URL="postgres://$S4_PG_USER:$S4_PG_PASSWORD@$S4_NODE_A_IP:5543/$DB_NAME?sslmode=disable"
+NEW_SEED_FILE="$OUT_DIR/seed.json"
+ENV_FILE="$ENV_FILE" NEW_DB_URL="$NEW_DB_URL" NEW_SEED_FILE="$NEW_SEED_FILE" python3 -c '
+import os, pathlib
+p = pathlib.Path(os.environ["ENV_FILE"])
+updates = {"MARKET_DATABASE_URL": os.environ["NEW_DB_URL"], "S4_SEED_FILE": os.environ["NEW_SEED_FILE"]}
+lines = p.read_text().splitlines()
+out = []
+seen = set()
+for line in lines:
+    k = line.split("=", 1)[0] if ("=" in line and not line.lstrip().startswith("#")) else ""
+    if k in updates:
+        out.append(k + "=" + updates[k])
+        seen.add(k)
+    else:
+        out.append(line)
+for k in ("MARKET_DATABASE_URL", "S4_SEED_FILE"):
+    if k not in seen:
+        out.append(k + "=" + updates[k])
+p.write_text("\n".join(out) + "\n")
+'
+chmod 600 "$ENV_FILE"
+echo "seed_action=seeded"
+echo "database=$DB_NAME"
+echo "seed_file=$NEW_SEED_FILE"
+REMOTE
+)"
+  printf '%s\n' "$seed_out"
+
+  log "rendering Node B env (0600) from shared Node A env"
+  ssh_node "$S4_NODE_A" bash -s -- "$S4_NODE_B_IP" <<'REMOTE'
+set -euo pipefail
+umask 077
+IP_B="$1"
+ENV_FILE=/opt/quantsage/s4/config/s4.env
+OUT=/opt/quantsage/s4/config/s4.env.node-b
+ENV_FILE="$ENV_FILE" OUT="$OUT" IP_B="$IP_B" python3 -c '
+import os, pathlib
+p = pathlib.Path(os.environ["ENV_FILE"])
+out = []
+for line in p.read_text().splitlines():
+    if line.startswith("S4_NODE_NAME="):
+        out.append("S4_NODE_NAME=node-b")
+    elif line.startswith("MARKET_HTTP_ADDR="):
+        out.append("MARKET_HTTP_ADDR=" + os.environ["IP_B"] + ":8090")
+    else:
+        out.append(line)
+pathlib.Path(os.environ["OUT"]).write_text("\n".join(out) + "\n")
+'
+chmod 600 "$OUT"
+REMOTE
+  ssh_node "$S4_NODE_A" "cat $REMOTE_HOME/config/s4.env.node-b" | ssh_node "$S4_NODE_B" "umask 077; cat > $REMOTE_ENV; chmod 600 $REMOTE_ENV"
+  ssh_node "$S4_NODE_A" "rm -f $REMOTE_HOME/config/s4.env.node-b"
+
+  log "starting roles on Node A"
+  ssh_node "$S4_NODE_A" "bash $REMOTE_HOME/scripts/roles.sh start"
+  log "starting roles on Node B"
+  ssh_node "$S4_NODE_B" "bash $REMOTE_HOME/scripts/roles.sh start"
+
+  local i a_code b_code
+  a_code=000; b_code=000
+  for i in $(seq 1 30); do
+    a_code="$(ssh_node "$S4_NODE_A" "curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://$S4_NODE_A_IP:8090/readyz" 2>/dev/null || echo 000)"
+    b_code="$(ssh_node "$S4_NODE_A" "curl -sS -o /dev/null -w '%{http_code}' --max-time 3 http://$S4_NODE_B_IP:8090/readyz" 2>/dev/null || echo 000)"
+    if [[ "$a_code" == "200" && "$b_code" == "200" ]]; then break; fi
+    sleep 1
+  done
+  [[ "$a_code" == "200" && "$b_code" == "200" ]] || die "node APIs not ready after reseed (node_a=$a_code node_b=$b_code)"
+  echo "node_a_ready=200 node_b_ready=200"
+  echo "reseed_status=ok"
+}
+
 cmd_smoke() {
   require_nodes
   [[ -n "$S4_LB_URL" ]] || die "S4_LB_URL is required for smoke (e.g. S4_LB_URL=http://<lb-address>)"
@@ -547,6 +649,7 @@ if [[ -z "$COMMAND" ]]; then usage; exit 2; fi
 case "$COMMAND" in
   bootstrap) cmd_bootstrap ;;
   deploy) cmd_deploy ;;
+  reseed) cmd_reseed ;;
   smoke) cmd_smoke ;;
   collect) cmd_collect ;;
   start) run_roles_cmd start "$ROLE_ARG" ;;

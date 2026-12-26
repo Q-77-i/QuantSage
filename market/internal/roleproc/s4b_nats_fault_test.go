@@ -3,10 +3,10 @@ package roleproc
 import (
 	"context"
 	"encoding/json"
-	"io"
 	"net"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -18,9 +18,10 @@ type natsProbeProxy struct {
 	upstream string
 	ln       net.Listener
 
-	mu    sync.Mutex
-	up    bool
-	conns map[net.Conn]bool
+	mu      sync.Mutex
+	up      bool
+	stalled atomic.Bool
+	conns   map[net.Conn]bool
 }
 
 func newNATSProxy(t *testing.T, upstreamURL string) *natsProbeProxy {
@@ -40,6 +41,10 @@ func newNATSProxy(t *testing.T, upstreamURL string) *natsProbeProxy {
 }
 
 func (p *natsProbeProxy) URL() string { return "nats://" + p.ln.Addr().String() }
+
+// SetStall makes active proxied connections keep their TCP session open but
+// discard all bytes in both directions (simulates a hung NATS ack window).
+func (p *natsProbeProxy) SetStall(stall bool) { p.stalled.Store(stall) }
 
 func (p *natsProbeProxy) SetUp(up bool) {
 	p.mu.Lock()
@@ -97,16 +102,25 @@ func (p *natsProbeProxy) handle(client net.Conn) {
 	p.mu.Unlock()
 	var wg sync.WaitGroup
 	wg.Add(2)
-	go func() {
+	pump := func(dst, src net.Conn) {
 		defer wg.Done()
-		_, _ = io.Copy(upstream, client)
-		_ = upstream.Close()
-	}()
-	go func() {
-		defer wg.Done()
-		_, _ = io.Copy(client, upstream)
-		_ = client.Close()
-	}()
+		defer func() { _ = dst.Close(); _ = src.Close() }()
+		buf := make([]byte, 32*1024)
+		for {
+			n, err := src.Read(buf)
+			if err != nil {
+				return
+			}
+			if n == 0 || p.stalled.Load() {
+				continue
+			}
+			if _, err := dst.Write(buf[:n]); err != nil {
+				return
+			}
+		}
+	}
+	go pump(upstream, client)
+	go pump(client, upstream)
 	wg.Wait()
 	p.mu.Lock()
 	delete(p.conns, client)
@@ -307,6 +321,66 @@ func TestNATSDownTradingContinuesAndOutboxCatchesUp(t *testing.T) {
 		return false
 	})
 	t.Logf("[nats-d6] trade1 settled, NATS outage trade2 settled+reconciled, unpublished queued and published after recovery; resync=%s", resyncReq.Type)
+}
+
+func TestRelayPublishTimeoutRecoversAfterStalledNATS(t *testing.T) {
+	upstream := requireTestNATS(t)
+	proxy := newNATSProxy(t, upstream)
+	env := startNATSTestEnvURL(t, proxy.URL())
+	ctx := context.Background()
+	create := map[string]any{
+		"name": "S4d D6 stalled publish", "season_no": 1, "season_label": "S4d-D6",
+		"start_date": "2026-12-24", "end_date": "2026-12-24",
+		"trading_days": []string{"2026-12-24"},
+		"symbols":      []map[string]any{{"symbol": "600519", "display_name": "贵州茅台", "shard_id": 0, "prev_close": 1000, "issued_shares": 1000000, "float_shares": 1000000}},
+	}
+	r := apiDo(t, env.api1.url, "POST", "/api/v1/admin/market/markets", env.tokAdm, "", create)
+	if r.status != 201 {
+		t.Fatalf("create market status=%d body=%s", r.status, r.raw)
+	}
+	marketID := r.body["id"].(string)
+	r = apiDo(t, env.api1.url, "POST", "/api/v1/admin/market/markets/"+marketID+"/open", env.tokAdm, "", map[string]any{})
+	if r.status != 200 {
+		t.Fatalf("open market status=%d body=%s", r.status, r.raw)
+	}
+	r = apiDo(t, env.api1.url, "POST", "/api/v1/market/"+marketID+"/accounts", env.tokA, "stall-join-a", nil)
+	if r.status != 201 {
+		t.Fatalf("join A status=%d body=%s", r.status, r.raw)
+	}
+	client, _ := subscribeNATSClient(t, env.api1.url, marketID, env.tokA, []string{"private.orders"}, nil)
+	defer client.close()
+	submit := func(id string) {
+		t.Helper()
+		res := apiDo(t, env.api1.url, "POST", "/api/v1/market/"+marketID+"/orders", env.tokA, "", map[string]any{
+			"client_order_id": id, "symbol": "600519", "side": "buy",
+			"order_type": "limit", "tif": "day", "price": 1000, "qty": 100,
+		})
+		if res.status != 201 {
+			t.Fatalf("submit %s status=%d body=%s", id, res.status, res.raw)
+		}
+	}
+	submit("stall-1")
+	client.waitFor("first private.orders delta", 5*time.Second, func(m wsTestMsg) bool {
+		return m.Type == "delta" && m.Channel == "private.orders"
+	})
+	// Stall the NATS connection without closing it, then trigger a publish.
+	proxy.SetStall(true)
+	submit("stall-2")
+	waitFor(t, 5*time.Second, "ws_messages queued while NATS stalled", func() (bool, error) {
+		var n int
+		err := env.pool.QueryRow(ctx, `SELECT COUNT(*) FROM market.ws_messages WHERE market_id=$1 AND published_at IS NULL`, marketID).Scan(&n)
+		return n > 0, err
+	})
+	time.Sleep(700 * time.Millisecond)
+	// Drop the stalled TCP session so the client reconnects to a clean NATS stream.
+	proxy.SetStall(false)
+	proxy.SetUp(false)
+	proxy.SetUp(true)
+	waitFor(t, 12*time.Second, "stalled publish recovers and drains ws_messages", func() (bool, error) {
+		var n int
+		err := env.pool.QueryRow(ctx, `SELECT COUNT(*) FROM market.ws_messages WHERE market_id=$1 AND published_at IS NULL`, marketID).Scan(&n)
+		return n == 0, err
+	})
 }
 
 func TestNATSRelayFailoverResyncAllAndContinue(t *testing.T) {
