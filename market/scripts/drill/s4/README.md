@@ -1,10 +1,12 @@
-# P6-Sm S4c · 双机部署 + LB 接入（级别 B 应用层双机）
+# P6-Sm S4 · 双机部署 + 故障演练（S4c / S4d / S4e，级别 B 应用层双机）
 
-本目录是 S4c（Node A / Node B 双机部署、阿里云托管 ALB/CLB 入口、部署 / 启停 / 备份 / 环境采集 / 冒烟脚本）的操作入口。契约见 [SPEC §5.15](../../../../docs/specs/P6-Sm.md#515-s4c-双机部署lb-接入与运维约定v520)。
+本目录是 S4（Node A / Node B 双机部署、阿里云托管 ALB/CLB 入口、部署 / 启停 / 备份 / 环境采集 / 冒烟脚本、S4d 故障演练与降级容量、S4e 收口）的操作入口。契约见 [SPEC §5.15](../../../../docs/specs/P6-Sm.md#515-s4c-双机部署lb-接入与运维约定v520)（S4c）、[§5.16](../../../../docs/specs/P6-Sm.md#516-s4d-级别-b-故障演练与降级容量实测约定v521)（S4d）、[§5.17](../../../../docs/specs/P6-Sm.md#517-s4e-最终报告验收与清理收口v522)（S4e）。
 
 > 口径：这是**双机应用层部署**，不是完整 HA。PG 单主 / NATS / Redis 单节点都在 Node A；Node A 故障时写暂停，数据库无自动主备切换 / 仲裁；级别 C 本轮不纳入。原始结果、环境元数据、`seed.json` 只写私有 `docs/private/Pn-n/P6-Sm/baseline/`（不入库）；脚本 / 文档不写入口令、token、JWT secret、公网 IP。
 >
 > **S4c 云上实测（2026-12-26）**：阿里云传统型 CLB 公网 HTTP 80 → 两节点私网 `:8090`，健康检查 `HEAD /readyz`（API `/healthz` / `/readyz` 同时接受 GET 与 HEAD）；`smoke` 全绿（两节点均经 CLB 服务、engine 4 shard leader、close / settle 幂等、`summarize --reconcile` 0 breaks、backup 校验）。更新二进制后需重启对应角色（`bootstrap` 采用 `.new` + `mv` 原子替换，避免覆盖运行中可执行文件 ETXTBSY）。S4d D6 实测发现 NATS 停机窗口内 relay JetStream `PublishMsg` 无超时会卡死 publisher loop，已加 2s publish 超时（`TestRelayPublishTimeoutRecoversAfterStalledNATS`）。
+>
+> **S4e 收口状态（2026-12-27）**：S4 完成（SPEC v5.22）。最终报告 / 验收为私有 `docs/private/Pn-n/P6-Sm/P6-S4-故障演练报告.md` / `P6-S4-验收.md`；云上临时库（47 `qs_market_bench_*` + 3 `qs_restore_s4d_*`）已删除（保留 `quantsage` / `quantsage_market`）；两节点 20 个市场角色已停止，Node A `quantsage-market-s4` 三个容器已 `docker compose stop`（`Exited (0)`，数据保留），Node A 现有 app 栈保持停止；两台 ECS + CLB 留用户在阿里云控制台停止 / 释放；清理证据私有 `baseline/s4e-cleanup-20261226T171216Z/`。如需重新演练：先 `docker compose -f /opt/quantsage/s4/config/compose.s4.yml up -d`（Node A，需加载 `s4.env`）→ `s4ctl.sh deploy --reseed`。
 
 ## 1. 前置（用户在阿里云控制台操作）
 
@@ -108,10 +110,11 @@ docker start quantsage-qdrant
 - 演练矩阵：`D1` engine leader `kill -9`；`D2` 提交已落库后杀 Node A API 且丢弃客户端响应，同 `client_order_id` 重试幂等；`D3` engine leader `SIGSTOP` > lease TTL 后 `SIGCONT` fencing；`D4` `kill -9` 正在清算的 settler；`D5a` `docker stop` Node A PG（503 / 恢复 / 对账，不宣称自动切换或 RPO 0）+ `restore.sh` 恢复到 `qs_restore_s4d_*` 校验；`D6` 停 / 启 NATS；`D7` 停 / 启 Redis（如实记录未参与热路径）；`D8` 日终 `close` 期间 `kill -9` controller leader；`D9` 测试库 `balances += 12345` 注入 → on_demand 对账 breaks → 自动暂停 + `MARKET_PAUSED` 审计 → `projections/rebuild` + `resume`（原始 ledger hash / 行数不变）；`D10` `kill -9` Node A API → CLB 摘除 / Node B 承接 + WS 重连（`resync_required` 属设计路径，duplicate=0 且无静默 gap）+ 私有订单不丢；`D11` 越权 / 直改探测（401/403/404/405）+ 合法 adjustment 请求前后余额 / 审计；`D13` 结算前注入投影 break → `settle` 失败不置 settled → rebuild 修复 → settle 一次成功 + 幂等重放 + 历史只读；`D14` 测试库收紧 `risk_limits` / `surveillance` → 清 AI 挂单后重启 AI 触发 `REJECT_RISK_LIMIT` → surveillance 告警 + `pause_on_breach` 冻结 AI 账户 + 自动审计 + human 同规则拒绝。
 - 降级容量：每档 fresh seed → `roles.sh stop` Node B 市场角色（ECS 仍运行；报告如实写「Node B 市场角色停止 / 节点退出服务，非断电」）→ 等 lease / CLB 收敛到 Node A → 经 CLB 跑 `rate-100/200/300`、`human-c10/c25`、`ws-500x5`、`settle-cancel30` → `summarize --reconcile`；不宣称容量不减。结束后恢复 Node B 角色并核对 CLB 双后端 healthy。
 - 口径：`matrix.json` / `matrix.md` 记录各项 PASS / RTO / 对账；D5a 如实记录停机窗口 / 数据窗口；D6 / D10 的 `resync_required` 为 S4b 设计的客户端重同步路径（bench 以 last_seq 重连接收）；原始证据与脚本在私有 baseline / 仓库；不写公网 IP / 密钥进公开文档。
+- S4e 最终报告 / 验收（私有）：`docs/private/Pn-n/P6-Sm/P6-S4-故障演练报告.md`（按模板；级别 B 与级别 C 分章，级别 C 写「本轮未开展」）、`P6-S4-验收.md`（DoD 逐项核对、用户确认、未闭环项、清理与费用）；不新增脚本。
 
 ## 6. 清理 / 口径
 
-- 演练库清理：`bash /opt/quantsage/s4/bin/market-bench cleanup --seed-file <seed.json>`（仅删 `qs_market_bench_` / `qs_market_replay_` 前缀库）或 S4e 统一清理；不删 `quantsage` 应用库 / `quantsage_market`。D5a restore scratch 库（`qs_restore_s4d_*`）与各演练 seed 文件列表见 `matrix.json` 的 `cleanup_targets` / 各 D 项 `seed.seed_file`，S4e 统一清理。
+- 演练库清理：S4e 已统一清理（2026-12-27）：47 `qs_market_bench_*` + 3 `qs_restore_s4d_*` 全部删除（`DROP DATABASE ... WITH (FORCE)`），保留 `quantsage` 应用库 / `quantsage_market` / `postgres`；证据 `docs/private/Pn-n/P6-Sm/baseline/s4e-cleanup-20261226T171216Z/`（前后清单、SQL / 日志、角色与容器状态）。次日重新演练需先 `s4ctl.sh deploy --reseed`；单个库也可用 `bash /opt/quantsage/s4/bin/market-bench cleanup --seed-file <seed.json>`（仅 `qs_market_bench_` / `qs_market_replay_` 前缀）。
 - `compose.s4.yml` 使用既有 `/opt/quantsage/pgdata` 与既有 `quantsage` 角色口令（不轮换，避免破坏现有 app 库）；PG / NATS 仅私网监听 + 安全组限制。
 - 策略角色：`MARKET_STRATEGY_ENDPOINT` 仅为满足角色启动必填的占位；演练期间 app 栈停止且 seed 无策略绑定，不产生外部调用；策略决策链路不在 S4c / S4d 验证范围。
 - 不把双机应用层部署写成完整 HA；不把 S4c 冒烟结果当容量 / HA 结论；级别 C、场景 3、前端部署不在本片范围。
